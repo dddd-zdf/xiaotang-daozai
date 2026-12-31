@@ -262,6 +262,7 @@ impl Pinned {
             value,
             icon: self.icon,
             plugin: String::new(),
+            badge_slot: None,
             primary: self.primary.as_ref().filter(|_| !hide).cloned(),
             masked: hide,
             images: None,
@@ -287,6 +288,7 @@ pub(crate) struct PinnedDisplay {
     pub value: Option<String>,
     pub icon: Option<PinnedIcon>,
     pub(crate) plugin: String,
+    badge_slot: Option<usize>,
     primary: Option<PinnedPrimary>,
     masked: bool,
     images: Option<Arc<super::canvas_images::CanvasImages>>,
@@ -347,8 +349,13 @@ impl PinnedDisplay {
         matches!(self.target(false), PinnedPrimary::Action { .. }) && !self.masked
     }
 
+    // A carousel shares a press across rotations. Simultaneous buttons must not.
+    fn slot_id(&self, id: eframe::egui::Id) -> eframe::egui::Id {
+        self.badge_slot.map_or(id, |slot| id.with(slot))
+    }
+
     fn press_id(&self) -> eframe::egui::Id {
-        eframe::egui::Id::new(("pinned-primary-press", &self.plugin))
+        self.slot_id(eframe::egui::Id::new(("pinned-primary-press", &self.plugin)))
     }
 
     fn active_press(&self, ctx: &eframe::egui::Context) -> Option<PinnedPress> {
@@ -401,7 +408,8 @@ impl PinnedDisplay {
         let rect = press.as_ref().map(|press| press.rect).unwrap_or_else(|| {
             card.rect(x - width / 2.0, y - height / 2.0, width, height)
         }).intersect(card.painter.clip_rect());
-        let response = card.ui.interact(rect, Id::new(("card", true, ("plugin-pinned", &self.plugin))), Sense::click());
+        let id = self.slot_id(Id::new(("card", true, ("plugin-pinned", &self.plugin))));
+        let response = card.ui.interact(rect, id, Sense::click());
         let (pressed, release, down, pos) = ctx.input(|i| (
             i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down(), i.pointer.interact_pos()
         ));
@@ -764,11 +772,18 @@ impl PinnedState {
         width
     }
 
-    fn displays(
+    #[cfg(test)]
+    fn displays(&mut self, suppressed: bool, instant: Instant, now: chrono::DateTime<chrono::Utc>)
+        -> (Vec<PinnedDisplay>, Option<Duration>) {
+        self.displays_with_badges(suppressed, instant, now, &[])
+    }
+
+    fn displays_with_badges(
         &mut self,
         suppressed: bool,
         instant: Instant,
         now: chrono::DateTime<chrono::Utc>,
+        badges: &[String],
     ) -> (Vec<PinnedDisplay>, Option<Duration>) {
         // 切换详情入口时状态页会暂时清空，常驻位仍按同一次输出的期限撤下。
         if self.next_expiry.is_some_and(|at| at <= now.timestamp()) {
@@ -785,12 +800,33 @@ impl PinnedState {
             let elapsed = instant.saturating_duration_since(*self.started.entry(id.clone()).or_insert(instant));
             let turn = (elapsed.as_secs() / ROTATION.as_secs()) as usize;
             let count = output.page_count();
+            let expiry = output.expires_at.map(|at| Duration::from_millis((at * 1000 - now.timestamp_millis()) as u64));
+            // Only opt-in action carousels become a row. Mixed, masked and ordinary
+            // pins keep the SDK's single rotating surface and its timing.
+            if (2..=3).contains(&count) && badges.contains(id) && !output.masked() && output.canvas.as_ref().is_some_and(|slides| {
+                // Status pages offer at most three actions. Repeated targets are still a carousel.
+                let all = slides.all();
+                all.iter().enumerate().all(|(i, slide)| {
+                    matches!(slide.primary, Some(PinnedPrimary::Action { .. }))
+                        && !all[..i].iter().any(|other| other.primary == slide.primary)
+                })
+            }) {
+                for index in 0..count {
+                    let (mut display, _) = output.display_slide(now, index);
+                    display.plugin.clone_from(id);
+                    display.badge_slot = Some(index);
+                    display.elapsed = elapsed;
+                    display.slide_width = display.slide.as_ref().map(|slide| slide.width);
+                    displays.push(display);
+                }
+                next = next.into_iter().chain(expiry).min();
+                continue;
+            }
             let (mut display, update) = output.display_slide(now, turn % count);
             display.plugin.clone_from(id);
             let turn_elapsed = Duration::from_millis((elapsed.as_millis() % ROTATION.as_millis()) as u64);
             display.elapsed = ROTATION.mul_f64((turn / count) as f64) + turn_elapsed;
             let rotate = (count > 1).then(|| ROTATION - turn_elapsed);
-            let expiry = output.expires_at.map(|at| Duration::from_millis((at * 1000 - now.timestamp_millis()) as u64));
             next = next.into_iter().chain(update).chain(rotate).chain(expiry).min();
             displays.push(display);
         }
@@ -803,11 +839,17 @@ impl LocalPlugins {
         self.pinned.reserved_width(ui)
     }
 
-    pub(crate) fn pinned_displays(
+    #[cfg(test)]
+    pub(crate) fn pinned_displays(&mut self, suppressed: bool) -> (Vec<PinnedDisplay>, Option<Duration>) {
+        self.pinned_displays_with_badges(suppressed, &[])
+    }
+
+    pub(crate) fn pinned_displays_with_badges(
         &mut self,
         suppressed: bool,
+        badges: &[String],
     ) -> (Vec<PinnedDisplay>, Option<Duration>) {
-        let (mut displays, update) = self.pinned.displays(suppressed, Instant::now(), chrono::Utc::now());
+        let (mut displays, update) = self.pinned.displays_with_badges(suppressed, Instant::now(), chrono::Utc::now(), badges);
         displays.retain_mut(|display| self.attach_pinned_images(display));
         (displays, update)
     }
@@ -1176,6 +1218,41 @@ mod tests {
         assert_eq!(second.elapsed, Duration::ZERO);
         let first_again = state.displays(false, instant + ROTATION * 2, now).0.remove(0);
         assert_eq!(first_again.elapsed, ROTATION);
+    }
+
+    #[test]
+    fn taskbar_action_slides_keep_distinct_hits_without_rotating() {
+        let id = "test.buttons".to_string();
+        let mut state = PinnedState::default();
+        let now = chrono::Utc::now();
+        let instant = Instant::now();
+        let button = |action: &str, width| json!({"width":width,"nodes":[],
+            "primary":{"action":action,"label":action}});
+        let mut pin: Pinned = serde_json::from_value(json!({
+            "canvas":[button("one",24),button("two",32)]
+        })).unwrap();
+        pin.expires_at = Some(now.timestamp() + 30);
+        state.order.push(id.clone());
+        state.set_output(&id, Some(&pin));
+        let badges = std::slice::from_ref(&id);
+        let (stock, next) = state.displays(false, instant, now);
+        assert_eq!(stock.len(), 1);
+        assert_eq!(next, Some(ROTATION));
+        let (buttons, next) = state.displays_with_badges(false, instant + ROTATION, now, badges);
+        assert_eq!(buttons.len(), 2);
+        assert!(next.unwrap() > ROTATION);
+        assert_ne!(buttons[0].press_id(), buttons[1].press_id());
+        for (b, (key, width)) in buttons.iter().zip([("one",24.0),("two",32.0)]) {
+            assert_eq!(b.plugin, id);
+            assert_eq!(b.width(156.0), width);
+            assert!(matches!(b.target(false), PinnedPrimary::Action{action,..} if action == key));
+        }
+        pin.sensitive = true;
+        state.set_output(&id, Some(&pin));
+        let masked = state.displays_with_badges(false, instant, now, badges).0;
+        assert_eq!(masked.len(), 1);
+        assert!(!masked[0].is_primary_action());
+        assert!(state.displays_with_badges(false, instant, now + chrono::Duration::seconds(31), badges).0.is_empty());
     }
 
     #[test]
