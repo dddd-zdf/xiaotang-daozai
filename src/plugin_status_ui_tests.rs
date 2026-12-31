@@ -1297,13 +1297,13 @@ function action(input) { return result(input.action.id==="off"?"Clicked "+input.
     h.app.settings.dock=Dock::Bottom;
     h.app.settings.taskbar=true;
     h.app.settings.taskbar_pill=true;
-    h.app.settings.taskbar_quick_action=id.into();
+    h.app.settings.fork.taskbar_quick_action=id.into();
     h.app.settings.pet=false;
     h.app.settings.notifications=true;
     let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
     for (anchor_right,pending,music) in [(false,false,false),(true,false,false),(false,true,true),(true,true,true)] {
-        h.app.settings.taskbar_music_capsule=music;
-        h.app.settings.taskbar_controls_only=music;
+        h.app.settings.fork.taskbar_music_capsule=music;
+        h.app.settings.fork.taskbar_controls_only=music;
         h.media=if music {crate::smtc::NowPlaying{source:"spotify.exe".into(),title:"Track".into(),artist:"Artist".into(),playing:false,
             duration:120.0,playback_type:crate::smtc::MediaKind::Music,..Default::default()}}else{Default::default()};
         h.app.health_pending=[pending,pending];
@@ -1317,7 +1317,7 @@ function action(input) { return result(input.action.id==="off"?"Clicked "+input.
             let canvas=h.app.canvas(h.app.canvas_width());
             let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(canvas.width,canvas.height));
             let occupied=h.app.messenger_badge_rect(win,h.app.last_island).map_or(h.app.last_island,|r|h.app.last_island.union(r));
-            if let Some(rect)=h.app.taskbar_quick_rect(win,occupied) {break (screen,rect);}
+            if let Some(rect)=h.app.taskbar_rects(win, occupied).quick {break (screen,rect);}
             assert!(Instant::now()<deadline,"detached button not laid out");
             std::thread::yield_now();
         };
@@ -1328,11 +1328,11 @@ function action(input) { return result(input.action.id==="off"?"Clicked "+input.
         let badge=h.app.messenger_badge_rect(win,h.app.last_island);
         if pending {assert!(badge.is_some(),"health-reminder badge must remain visible");}
         let occupied=badge.map_or(h.app.last_island,|r|h.app.last_island.union(r));
-        let rect=h.app.taskbar_quick_rect(win,occupied).unwrap_or(rect);
+        let rect=h.app.taskbar_rects(win, occupied).quick.unwrap_or(rect);
         if music {
             assert!(h.app.module_on(crate::app::MUSIC_PAGE));
             assert!(!h.app.navigation_pages().any(|page|page==crate::app::MUSIC_PAGE || h.app.navigation_page_name(page)=="Quick action"));
-            let music_rect=h.app.taskbar_music_rect(win,occupied).expect("music capsule with reminders and power");
+            let music_rect=h.app.taskbar_rects(win, occupied).music.expect("music capsule with reminders and power");
             assert!(!music_rect.intersects(rect),"music and power must not overlap");
             assert!(!music_rect.intersects(occupied),"music must stay outside reminders and main pill");
             assert!(h.region.contains_rect(music_rect),"music capsule must remain interactive");
@@ -1368,7 +1368,7 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
         h.app.settings.dock=Dock::Bottom;
         h.app.settings.taskbar=true;
         h.app.settings.taskbar_pill=true;
-        h.app.settings.taskbar_music_capsule=true;
+        h.app.settings.fork.taskbar_music_capsule=true;
         h.app.settings.island_lyrics=false;
         h.app.settings.pet=false;
         h.app.settings.expand_on_click=click_open;
@@ -1383,7 +1383,7 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
         let canvas=h.app.canvas(h.app.canvas_width());
         let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(canvas.width,canvas.height));
         let occupied=h.app.messenger_badge_rect(win,h.app.last_island).map_or(h.app.last_island,|r|h.app.last_island.union(r));
-        let rect=h.app.taskbar_music_rect(win,occupied).expect("music capsule for active or paused media");
+        let rect=h.app.taskbar_rects(win, occupied).music.expect("music capsule for active or paused media");
         assert!(!occupied.intersects(rect));
         assert!(!h.hit.intersects(rect),"transport capsule must not share expansion hit area");
         assert!(h.region.contains_rect(rect));
@@ -1399,9 +1399,9 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
             assert_eq!(h.cmds.iter().filter(|cmd|matches!(cmd,Cmd::Media(_))).collect::<Vec<_>>(),vec![&Cmd::Media(action)]);
             assert!(!h.app.open,"transport click must not expand main island");
         }
-        h.app.settings.taskbar_music_capsule=false;
+        h.app.settings.fork.taskbar_music_capsule=false;
         for _ in 0..60 {island_drag_frame(&mut h,bounds,1.0,None,None);}
-        assert!(h.app.taskbar_music_rect(win,h.app.last_island).is_none(),"setting disables capsule");
+        assert!(h.app.taskbar_rects(win, h.app.last_island).music.is_none(),"setting disables capsule");
     }
 }
 
@@ -1413,8 +1413,8 @@ fn taskbar_static_music_capsule_sleeps_between_playback_changes() {
     h.app.settings.dock = Dock::Bottom;
     h.app.settings.taskbar = true;
     h.app.settings.taskbar_pill = true;
-    h.app.settings.taskbar_controls_only = true;
-    h.app.settings.taskbar_music_capsule = true;
+    h.app.settings.fork.taskbar_controls_only = true;
+    h.app.settings.fork.taskbar_music_capsule = true;
     h.app.settings.pet = false;
     h.app.settings.island_lyrics = false;
     h.app.settings.skin = crate::model::Skin::Classic;
@@ -1425,11 +1425,11 @@ fn taskbar_static_music_capsule_sleeps_between_playback_changes() {
         duration: 120.0, playback_type: MediaKind::Music, ..Default::default() };
     for (playing, detached) in [(false, true), (true, true), (true, false)] {
         h.media.playing = playing;
-        h.app.settings.taskbar_music_capsule = detached;
+        h.app.settings.fork.taskbar_music_capsule = detached;
         for _ in 0..140 { h.frame(vec![]); }
         let delay = h.frame_at_refresh(vec![], 60.0);
         assert!(!h.app.open);
-        assert_eq!(h.app.taskbar_music_rect(h.window(), h.app.last_island).is_some(), detached);
+        assert_eq!(h.app.taskbar_rects(h.window(), h.app.last_island).music.is_some(), detached);
         if detached {
             assert!(delay >= Duration::from_millis(500), "static capsule requested {delay:?}");
         } else {

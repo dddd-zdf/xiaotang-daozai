@@ -16842,9 +16842,9 @@ fn fullscreen_fallback_keeps_one_app_and_its_saved_display_preference() {
     assert_eq!(h.app.fullscreen_home_bounds(),None);
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"");
-    h.app.settings.fullscreen_fallback=true;
+    h.app.settings.fork.fullscreen_fallback=true;
     h.app.settings.save();
-    assert!(crate::model::Settings::load().fullscreen_fallback);
+    assert!(crate::model::Settings::load().fork.fullscreen_fallback);
     assert_eq!(h.app.fullscreen_home_bounds(),Some(primary));
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"acer");
@@ -16881,8 +16881,8 @@ fn taskbar_music_navigation_tracks_available_controls() {
     let mut h = H::new();
     h.app.settings.dock = crate::model::Dock::Bottom;
     h.app.settings.taskbar = true;
-    h.app.settings.taskbar_controls_only = true;
-    h.app.settings.taskbar_music_capsule = true;
+    h.app.settings.fork.taskbar_controls_only = true;
+    h.app.settings.fork.taskbar_music_capsule = true;
     h.app.settings.pet = false;
     h.app.settings.island_lyrics = false;
     h.app.set_page_visible(MUSIC_PAGE, true);
