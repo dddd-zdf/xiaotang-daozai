@@ -940,6 +940,8 @@ impl PinnedFrame {
     }
 }
 
+#[path = "fork/fullscreen.rs"]
+mod fullscreen;
 #[path = "fork/taskbar_controls.rs"]
 mod taskbar_controls;
 use taskbar_controls::TaskbarControls;
@@ -3068,27 +3070,6 @@ impl App {
     /// 外壳先定位窗口再推进跟随状态，刚启动还没有岛体所在的屏幕时先按光标所在的屏幕放。
     pub fn island_display_id(&self)->&str {
         if self.follows_cursor() {self.follow.active().or(self.cursor_display.as_deref()).unwrap_or("")} else {self.fullscreen_fallback_display.as_deref().unwrap_or(&self.settings.display_id)}
-    }
-
-    /// Temporarily use a free display without changing the saved display preference.
-    pub fn fullscreen_home_bounds(&self)->Option<crate::display_layout::Bounds> {
-        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {return None;}
-        crate::display_layout::selected(&self.displays,&self.settings.display_id).map(|display|display.bounds)
-    }
-
-    pub fn update_fullscreen_fallback(&mut self,home:Option<crate::display_layout::Fullscreen>,active:Option<crate::display_layout::Fullscreen>) {
-        use crate::display_layout::{selected,fullscreen_fallback_display};
-        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {self.fullscreen_fallback_display=None;return;}
-        // An explicit position drag takes priority over automatic relocation.
-        if self.dragging_position() {
-            if self.fullscreen_fallback_display.as_ref().is_some_and(|id|!self.displays.iter().any(|d|d.id==*id)) {self.fullscreen_fallback_display=None;}
-            return;
-        }
-        let next=selected(&self.displays,&self.settings.display_id).and_then(|preferred|
-            fullscreen_fallback_display(&self.displays,preferred,home,active,&self.settings)).map(|d|d.id.clone());
-        if next!=self.fullscreen_fallback_display {
-            self.fullscreen_fallback_display=next;
-        }
     }
 
     fn set_island_display(&mut self,id:String) {
