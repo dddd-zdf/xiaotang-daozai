@@ -635,6 +635,27 @@ impl Settings {
         self.visible_pages[OFFICE_PAGE] && self.office_merged[slot]
     }
 
+    // Stock builds rewrite settings.txt and discard keys they do not know.
+    fn apply_fork_setting(&mut self, key: &str, value: String) -> bool {
+        match key {
+            "taskbar_quick_action" => self.taskbar_quick_action = value,
+            "taskbar_music_capsule" => self.taskbar_music_capsule = value == "1",
+            "taskbar_controls_only" => self.taskbar_controls_only = value == "1",
+            "fullscreen_fallback" => self.fullscreen_fallback = value == "1",
+            _ => return false,
+        }
+        true
+    }
+
+    fn fork_settings(&self) -> Vec<(String, String)> {
+        vec![
+            ("taskbar_quick_action".into(), self.taskbar_quick_action.clone()),
+            ("taskbar_music_capsule".into(), u8::from(self.taskbar_music_capsule).to_string()),
+            ("taskbar_controls_only".into(), u8::from(self.taskbar_controls_only).to_string()),
+            ("fullscreen_fallback".into(), u8::from(self.fullscreen_fallback).to_string()),
+        ]
+    }
+
     pub fn load() -> Self {
         use crate::app::{OFFICE_PAGE, TIME_ISLAND_PAGE, WEATHER_PAGE};
         let mut s = Self::default();
@@ -643,7 +664,9 @@ impl Settings {
         let mut resident_custom_seen=false;
         let mut performance_temperature = None;
         let mut tasks_auto_sync = None;
-        for (k, v) in read_kv(&config_dir().join("settings.txt")) {
+        let dir = config_dir();
+        let mut legacy_fork = false;
+        for (k, v) in read_kv(&dir.join("settings.txt")) {
             match k.as_str() {
                 "language" => s.language = Language::parse(&v),
                 "auto_update" => s.auto_update = v == "1",
@@ -659,9 +682,6 @@ impl Settings {
                 "taskbar" => s.taskbar = v == "1",
                 "taskbar_pill" => s.taskbar_pill = v == "1",
                 "taskbar_spot" => s.taskbar_spot = TaskbarSpot::parse(&v),
-                "taskbar_quick_action" => s.taskbar_quick_action = v,
-                "taskbar_music_capsule" => s.taskbar_music_capsule = v == "1",
-                "taskbar_controls_only" => s.taskbar_controls_only = v == "1",
                 "glass_blur" => s.glass_blur = v != "0",
                 "island_size" => s.island_size = island_size_value(v.parse::<u32>().unwrap_or(100)),
                 "island_offset" => s.island_offset = v.parse::<i32>().unwrap_or(0).clamp(-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX),
@@ -789,7 +809,6 @@ impl Settings {
                 "lyric_delay_ms" => s.lyric_delay_ms=v.parse::<i32>().unwrap_or(-350).clamp(-5000,5000),
                 "hide_fullscreen" => s.hide_fullscreen = v != "0",
                 "fullscreen_game_guard" => s.fullscreen_game_guard = v != "0",
-                "fullscreen_fallback" => s.fullscreen_fallback = v == "1",
                 "show_tray_shortcut" => s.show_tray_shortcut = v == "1",
                 "exclude_from_capture" => s.exclude_from_capture = v == "1",
                 // 早期测试版的办公模式开关，改成独立页面后沿用原来的选择。
@@ -834,7 +853,16 @@ impl Settings {
                 "weather_saved" => s.weather_saved=serde_json::from_str::<Vec<crate::weather::Position>>(&v).unwrap_or_default().into_iter().filter(|p|p.valid()).collect(),
                 "render_compat" => s.render_compat = v == "1",
                 "render_compat_reason" => s.render_compat_reason = v.chars().filter(|c| !c.is_control()).take(200).collect(),
-                _ => {}
+                _ => legacy_fork |= s.apply_fork_setting(&k, v),
+            }
+        }
+        let path = dir.join("fork-settings.txt");
+        if legacy_fork && !path.exists() {
+            // Migrate on the first read, before a stock build can rewrite the shared file.
+            let _ = write_kv(&path, &s.fork_settings());
+        } else {
+            for (key, value) in read_kv(&path) {
+                s.apply_fork_setting(&key, value);
             }
         }
         if legacy_page_order {
@@ -867,9 +895,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let _ = write_kv(
-            &config_dir().join("settings.txt"),
-            &[
+        let dir = config_dir();
+        let path = dir.join("fork-settings.txt");
+        let mut shared = vec![
                 ("language".into(),self.language.key().into()),
                 ("auto_update".into(),(self.auto_update as u8).to_string()),
                 ("display_id".into(),self.display_id.clone()),
@@ -879,9 +907,6 @@ impl Settings {
                 ("taskbar".into(),(self.taskbar as u8).to_string()),
                 ("taskbar_pill".into(),(self.taskbar_pill as u8).to_string()),
                 ("taskbar_spot".into(),self.taskbar_spot.key().into()),
-                ("taskbar_quick_action".into(),self.taskbar_quick_action.clone()),
-                ("taskbar_music_capsule".into(),(self.taskbar_music_capsule as u8).to_string()),
-                ("taskbar_controls_only".into(),(self.taskbar_controls_only as u8).to_string()),
                 ("glass_blur".into(),(self.glass_blur as u8).to_string()),
                 ("island_size".into(),island_size_value(self.island_size).to_string()),
                 ("island_offset".into(),self.island_offset.clamp(-ISLAND_OFFSET_MAX,ISLAND_OFFSET_MAX).to_string()),
@@ -965,7 +990,6 @@ impl Settings {
                 ("lyric_delay_ms".into(),self.lyric_delay_ms.to_string()),
                 ("hide_fullscreen".into(), (self.hide_fullscreen as u8).to_string()),
                 ("fullscreen_game_guard".into(), (self.fullscreen_game_guard as u8).to_string()),
-                ("fullscreen_fallback".into(), (self.fullscreen_fallback as u8).to_string()),
                 ("show_tray_shortcut".into(), (self.show_tray_shortcut as u8).to_string()),
                 ("exclude_from_capture".into(), (self.exclude_from_capture as u8).to_string()),
                 ("office_merged".into(), self.office_merged.iter().map(|on| if *on {'1'} else {'0'}).collect()),
@@ -1008,8 +1032,16 @@ impl Settings {
                 ("weather_saved".into(), serde_json::to_string(&self.weather_saved).unwrap()),
                 ("render_compat".into(), (self.render_compat as u8).to_string()),
                 ("render_compat_reason".into(), self.render_compat_reason.clone()),
-            ],
-        );
+        ];
+        if path.exists() || !self.taskbar_quick_action.is_empty() || self.taskbar_music_capsule
+            || self.taskbar_controls_only || self.fullscreen_fallback {
+            let fork = self.fork_settings();
+            // Keep legacy values recoverable if the separate file cannot be created.
+            if read_kv(&path) != fork && write_kv(&path, &fork).is_err() {
+                shared.extend(fork);
+            }
+        }
+        let _ = write_kv(&dir.join("settings.txt"), &shared);
     }
 }
 
@@ -1488,6 +1520,40 @@ mod tests {
         assert_eq!(recovered.items[0].text, "@due: 复查合同");
         assert_eq!(recovered.items[1].due.as_deref(), Some("2026-12-05 09:00"));
         assert!(recovered.items[1].reminded && recovered.items[1].done_on.is_some());
+    }
+
+    #[test]
+    fn fork_settings_survive_stock_rewrites_and_can_be_disabled() {
+        let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let dir = std::env::temp_dir().join(format!("daozai-fork-settings-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("settings.txt");
+        let fork = dir.join("fork-settings.txt");
+        fs::write(&shared, "language=en\ntaskbar_quick_action=test.power\ntaskbar_music_capsule=1\ntaskbar_controls_only=1\nfullscreen_fallback=1\n").unwrap();
+        let previous = std::env::var_os("DAOZAI_DATA_DIR");
+        std::env::set_var("DAOZAI_DATA_DIR", &dir);
+        let original = Settings::load();
+        assert_eq!(original.taskbar_quick_action, "test.power");
+        assert!(original.taskbar_music_capsule && original.taskbar_controls_only && original.fullscreen_fallback);
+        assert!(fork.is_file());
+        fs::write(&shared, "language=zh-CN\ntaskbar=1\n").unwrap();
+        let mut settings = Settings::load();
+        assert_eq!(settings.fork_settings(), original.fork_settings());
+        assert_eq!(settings.language, Language::Chinese);
+        settings.taskbar_quick_action.clear();
+        settings.taskbar_music_capsule = false;
+        settings.taskbar_controls_only = false;
+        settings.fullscreen_fallback = false;
+        settings.save();
+        assert_eq!(Settings::load().fork_settings(), Settings::default().fork_settings());
+        assert!(!fs::read_to_string(&shared).unwrap().contains("taskbar_music_capsule"));
+        match previous {
+            Some(path) => std::env::set_var("DAOZAI_DATA_DIR", path),
+            None => std::env::remove_var("DAOZAI_DATA_DIR"),
+        }
+        fs::remove_file(shared).unwrap();
+        fs::remove_file(fork).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
