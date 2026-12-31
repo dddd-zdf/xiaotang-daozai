@@ -940,6 +940,14 @@ impl PinnedFrame {
     }
 }
 
+/// Footprint of controls actually shown on the last collapsed frame.
+/// Keep it while expanded, when the taskbar layout is temporarily absent.
+#[derive(Default)]
+struct TaskbarControls {
+    music: Option<f32>,
+    quick: Option<f32>,
+}
+
 pub struct App {
     #[cfg(windows)]
     pub(crate) wireless_enhancement: crate::bt::halo_component::Component,
@@ -955,6 +963,7 @@ pub struct App {
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
     #[cfg(feature="sdk-js")]
     detached_taskbar_pin: Option<usize>,
+    taskbar_controls: TaskbarControls,
     taskbar_quick_reserve: f32,
     taskbar_music_reserve: f32,
     #[cfg(feature="sdk-js")]
@@ -1326,6 +1335,7 @@ impl App {
             pinned_displays: Vec::new(),
             #[cfg(feature="sdk-js")]
             detached_taskbar_pin: None,
+            taskbar_controls: TaskbarControls::default(),
             taskbar_quick_reserve: 0.0,
             taskbar_music_reserve: 0.0,
             #[cfg(feature="sdk-js")]
@@ -2248,12 +2258,7 @@ impl App {
     }
 
     pub fn show_page(&mut self,page:usize) {
-        if self.settings.taskbar && self.settings.taskbar_controls_only {
-            if page==MUSIC_PAGE && self.settings.taskbar_music_capsule {return;}
-            #[cfg(feature="sdk-js")]
-            if page.checked_sub(PAGE_NAMES.len()).and_then(|index|self.status_pages.get(index))
-                .is_some_and(|(id,_)|id==&self.settings.taskbar_quick_action) {return;}
-        }
+        if self.taskbar_replaces_page(page) { return; }
         if !self.module_on(page) {
             self.open_page_settings(page);
             return;
@@ -2629,12 +2634,29 @@ impl App {
         { 0 }
     }
 
+    pub(crate) fn taskbar_replaces_page(&self, page: usize) -> bool {
+        let Some(lane) = self.taskbar_lane else { return false; };
+        if !self.settings.in_taskbar() || !self.settings.taskbar_controls_only { return false; }
+        if page == MUSIC_PAGE {
+            return self.settings.taskbar_music_capsule
+                && self.taskbar_controls.music.is_some_and(|width| width <= lane.width)
+                && self.settings.visible_pages.iter().enumerate().any(|(i, &on)| i != MUSIC_PAGE && on);
+        }
+        #[cfg(feature="sdk-js")]
+        if self.taskbar_controls.quick.is_some_and(|width| width <= lane.width) {
+            return page.checked_sub(PAGE_NAMES.len()).and_then(|i| self.status_pages.get(i))
+                .is_some_and(|(id, _)| id == &self.settings.taskbar_quick_action);
+        }
+        false
+    }
+
     pub(crate) fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
         #[cfg(feature="sdk-js")]
         let status_pages = self.status_pages.as_slice();
         #[cfg(not(feature="sdk-js"))]
         let status_pages = &[];
         Self::visible_navigation_pages(&self.settings, status_pages)
+            .filter(|&page| !self.taskbar_replaces_page(page))
     }
 
     fn visible_navigation_pages<'a>(
@@ -2644,9 +2666,7 @@ impl App {
         use model::OrderedPage;
         model::ordered_pages(&settings.page_order, &settings.plugin_page_order, status_pages.iter().map(|(id, _)| id.as_str()))
             .filter_map(move |page| match page {
-                OrderedPage::Builtin(page) => (settings.visible_pages[page] && !settings.merged_into_office(page)
-                    && !(page==MUSIC_PAGE && settings.taskbar && settings.taskbar_controls_only && settings.taskbar_music_capsule)).then_some(page),
-                OrderedPage::Plugin(id) if settings.taskbar && settings.taskbar_controls_only && id==settings.taskbar_quick_action => None,
+                OrderedPage::Builtin(page) => (settings.visible_pages[page] && !settings.merged_into_office(page)).then_some(page),
                 OrderedPage::Plugin(id) => status_pages.iter().position(|(source, _)| source == id)
                     .map(|index| PAGE_NAMES.len() + index),
             })
@@ -3239,6 +3259,7 @@ impl App {
     pub fn update_taskbar_lane(&mut self,screen:Option<crate::display_layout::Bounds>,ppp:f32) {
         let lane=self.taskbar_slot.zip(screen).and_then(|(slot,screen)|crate::taskbar_lane::Lane::new(&slot,screen,ppp));
         if lane.is_some()!=self.taskbar_lane.is_some() {self.taskbar_lift.snap(if self.taskbar_raised() {1.0}else{0.0});}
+        if lane.is_none() { self.taskbar_controls = TaskbarControls::default(); }
         self.taskbar_lane=lane;
     }
 
@@ -4444,6 +4465,18 @@ impl App {
         let quick_rect=self.taskbar_quick_rect(win,messenger_rect.map_or(panel,|r|panel.union(r))).filter(|_|!env.fullscreen_hidden && !env.screen_locked);
         #[cfg(not(feature="sdk-js"))]
         let quick_rect:Option<Rect>=None;
+        if !self.open {
+            let occupied = messenger_rect.map_or(panel, |r| panel.union(r));
+            self.taskbar_controls = TaskbarControls {
+                music: music_rect.map(|r| occupied.union(r).width()),
+                quick: quick_rect.map(|r| occupied.union(r).width()),
+            };
+            // The page used during fallback may disappear when the taskbar has room again.
+            if self.taskbar_replaces_page(self.page) {
+                let first = self.navigation_pages().next();
+                if let Some(page) = first { self.go(page, 1.0); }
+            }
+        }
         #[cfg(feature="sdk-js")]
         if let Some((rect,index))=quick_rect.zip(self.detached_taskbar_pin) {
             let card=Card::new(ui,Pos2::ZERO,rect.intersect(win));
@@ -5866,8 +5899,7 @@ impl App {
         let hd = gx + battery_space*fit;
         let hc = hd + (date_w + 8.0)*fit;
         // 药丸起点布局
-        let has_music=self.media.is_music() && !(self.settings.taskbar && self.settings.taskbar_controls_only
-            && self.settings.taskbar_music_capsule && p>0.1);
+        let has_music=self.media.is_music() && !(p>0.1 && self.taskbar_replaces_page(MUSIC_PAGE));
         let layout=self.resident.current();
         let pb=(local_cx+layout.x[bar::BATTERY].unwrap_or(0.0),15.0);
         let pcx=layout.x[bar::CLOCK].map_or(hc,|x|{
