@@ -3574,7 +3574,8 @@ impl App {
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
-            let (mut displays, repaint) = self.plugins.pinned_displays(self.open || suppress);
+            let badges = if self.taskbar_lane.is_some() { self.settings.fork.taskbar_badge_actions.as_slice() } else { &[] };
+            let (mut displays, repaint) = self.plugins.pinned_displays_with_badges(self.open || suppress, badges);
             self.pinned_frame = PinnedFrame { repaint_after: repaint, animating: false };
             for display in &mut displays { display.measure_width(ui); }
             let inline = self.plan_taskbar_controls(&mut displays, &mut layout, env, suppress);
