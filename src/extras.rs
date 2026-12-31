@@ -367,26 +367,6 @@ impl App {
             && (match kind {HealthReminder::Water=>self.water.remind,HealthReminder::Sit=>self.settings.sit_remind})
             && (self.open || !self.notice.as_ref().is_some_and(|a|a.health()==Some(*kind)))).collect()
     }
-    /// The opt-in collapsed badge performs the same action as the expanded Health control.
-    pub(crate) fn activate_health_badge(&mut self,kind:HealthReminder) {
-        // The old frame may still expose a hit region; never record the same reminder twice.
-        if !self.health_pending[kind as usize] {return;}
-        if self.settings.health_badge_actions && !self.open {
-            match kind {
-                HealthReminder::Water=>self.drink_water(),
-                HealthReminder::Sit=>self.stood_up(),
-            }
-        } else {self.confirm_health_reminder(kind);}
-    }
-    pub(crate) fn health_badge_hint(&self,kind:HealthReminder)->String {
-        if self.settings.health_badge_actions && !self.open {
-            let action=match kind {
-                HealthReminder::Water=>format!("{} {} mL",crate::tr!("点击记录饮水","Click to log"),self.settings.serving_ml),
-                HealthReminder::Sit=>crate::tr!("点击确认活动休息","Click to confirm movement break").to_string(),
-            };
-            format!("{} · {}",kind.label(),action)
-        }else{crate::tr!("{} · 点击确认，重新计时","{} · Click to acknowledge and reset";kind.label())}
-    }
     pub(crate) fn confirm_health_reminder(&mut self,kind:HealthReminder) {
         self.health_pending[kind as usize]=false;
         crate::model::save_health_pending(self.health_pending);
@@ -632,8 +612,7 @@ impl App {
             self.history.push_front(Alert { source: AlertSource::Internal, ..a.clone() });
         }
         self.history.truncate(50);
-        // Badge-only health reminders retain their pending state and history, but never open a popup or sound an alert.
-        if (self.settings.health_badges_only || self.fullscreen_hidden) && a.health().is_some(){return;}
+        if self.fullscreen_hidden && a.health().is_some(){return;}
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
             #[cfg(windows)]
