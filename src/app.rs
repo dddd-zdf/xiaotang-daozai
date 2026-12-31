@@ -942,9 +942,14 @@ impl PinnedFrame {
 
 #[path = "fork/fullscreen.rs"]
 mod fullscreen;
+#[cfg(feature = "sdk-js")]
 #[path = "fork/taskbar_controls.rs"]
 mod taskbar_controls;
-use taskbar_controls::TaskbarControls;
+
+#[cfg(not(feature = "sdk-js"))]
+impl App {
+    pub(crate) fn taskbar_replaces_page(&self, _page: usize) -> bool { false }
+}
 
 pub struct App {
     #[cfg(windows)]
@@ -959,7 +964,8 @@ pub struct App {
     plugin_keyboard: Option<crate::sdk_spike::local::plugin_keyboard::Session>,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
-    taskbar_controls: TaskbarControls,
+    #[cfg(feature = "sdk-js")]
+    taskbar_controls: taskbar_controls::TaskbarControls,
     #[cfg(feature="sdk-js")]
     pub(crate) visible_plugin_pins: Vec<usize>,
     #[cfg(feature="sdk-js")]
@@ -1327,7 +1333,8 @@ impl App {
             plugin_keyboard: None,
             #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
-            taskbar_controls: TaskbarControls::default(),
+            #[cfg(feature = "sdk-js")]
+            taskbar_controls: taskbar_controls::TaskbarControls::default(),
             #[cfg(feature="sdk-js")]
             visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
@@ -3212,7 +3219,8 @@ impl App {
     pub fn update_taskbar_lane(&mut self,screen:Option<crate::display_layout::Bounds>,ppp:f32) {
         let lane=self.taskbar_slot.zip(screen).and_then(|(slot,screen)|crate::taskbar_lane::Lane::new(&slot,screen,ppp));
         if lane.is_some()!=self.taskbar_lane.is_some() {self.taskbar_lift.snap(if self.taskbar_raised() {1.0}else{0.0});}
-        if lane.is_none() { self.taskbar_controls = TaskbarControls::default(); }
+        #[cfg(feature = "sdk-js")]
+        if lane.is_none() { self.taskbar_controls = taskbar_controls::TaskbarControls::default(); }
         self.taskbar_lane=lane;
     }
 
@@ -3708,10 +3716,13 @@ impl App {
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
         let over_bridge=self.taskbar_bridge(win,self.last_island).zip(env.cursor).is_some_and(|(r,c)|r.contains(c));
+        #[cfg(feature = "sdk-js")]
         let over_quick = env.cursor.is_some_and(|cursor| {
             let occupied = badge.map_or(self.last_island, |r| self.last_island.union(r));
             self.taskbar_rects(win, occupied).contains(cursor)
         });
+        #[cfg(not(feature = "sdk-js"))]
+        let over_quick = false;
         let inside = !over_quick && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 翻页和列表滚动会消耗滚轮增量，必须在处理它们之前记录手动输入。
@@ -4361,9 +4372,14 @@ impl App {
         if !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         // 收起状态轻点的通用展开放在界面处理之后：常驻天气/系统性能等图标点击已在界面里展开对应页，不会被这里改走第一页。
-        let occupied = messenger_rect.map_or(panel, |r| panel.union(r));
-        let controls = self.draw_taskbar_controls(ui, &painter, win, occupied, env, glass_skin, &mut cmds);
-        let (music_rect, quick_rect) = (controls.music, controls.quick);
+        #[cfg(feature = "sdk-js")]
+        let (music_rect, quick_rect) = {
+            let occupied = messenger_rect.map_or(panel, |r| panel.union(r));
+            let controls = self.draw_taskbar_controls(ui, &painter, win, occupied, env, glass_skin, &mut cmds);
+            (controls.music, controls.quick)
+        };
+        #[cfg(not(feature = "sdk-js"))]
+        let (music_rect, quick_rect): (Option<Rect>, Option<Rect>) = (None, None);
         self.touch_finish_open_tap();
         if click_open && !self.open && !hotkey_closed && !on_notice {
             self.hover_lock=false;
@@ -4760,7 +4776,10 @@ impl App {
             self.screen.map_or(self.horizontal_width, |screen| screen.width().min(self.horizontal_width)) - 32.0
         };
         let limit=self.taskbar_lane.map_or(limit,|lane|limit.min(lane.width));
-        (limit - self.unread_stack_len(!self.side()) - self.taskbar_controls.reserved()).max(1.0)
+        let limit = limit - self.unread_stack_len(!self.side());
+        #[cfg(feature = "sdk-js")]
+        let limit = limit - self.taskbar_controls.reserved();
+        limit.max(1.0)
     }
 
     /// 并入岛体的图标与主内容共用停靠中线；展开后独立显示的胶囊自行定位。

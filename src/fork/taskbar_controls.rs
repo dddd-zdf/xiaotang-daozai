@@ -1,8 +1,6 @@
 //! Detached taskbar controls. Reservations belong to this frame. Navigation
 //! uses what actually fit while collapsed, including while the panel is open.
-use super::{egui, App, Cmd, Env, Pos2, Rect, Vec2, BAR_H, MUSIC_PAGE};
-#[cfg(feature = "sdk-js")]
-use super::{Card, Layout, PAGE_NAMES};
+use super::{egui, App, Card, Cmd, Env, Layout, Pos2, Rect, Vec2, BAR_H, MUSIC_PAGE, PAGE_NAMES};
 use crate::taskbar_lane::Lane;
 
 const MUSIC_WIDTH: f32 = 76.0;
@@ -92,7 +90,6 @@ impl App {
                     .enumerate()
                     .any(|(i, &on)| i != MUSIC_PAGE && on);
         }
-        #[cfg(feature = "sdk-js")]
         if self
             .taskbar_controls
             .shown
@@ -109,7 +106,6 @@ impl App {
 
     /// Keep inline widgets in their original order. The detached action is
     /// last so existing slot-to-display indices remain valid.
-    #[cfg(feature = "sdk-js")]
     pub(super) fn plan_taskbar_controls(
         &mut self,
         displays: &mut [crate::sdk_spike::local::PinnedDisplay],
@@ -193,58 +189,53 @@ impl App {
                 }
             }
         }
-        #[cfg(feature = "sdk-js")]
-        {
-            if let Some(rect) = rects.music {
-                use crate::music_bar::QuickControls;
-                let radius = rect.height() / 2.0;
-                painter.rect_filled(rect, radius, self.island_overlay_fill());
-                if glass_skin {
-                    painter.rect_stroke(
-                        rect,
-                        radius,
-                        egui::Stroke::new(1.0_f32, self.glass_rim()),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                let card = Card::new(ui, Pos2::ZERO, rect.intersect(win));
-                let playing_t =
-                    ui.ctx()
-                        .animate_bool_with_time(egui::Id::new("taskbar-music-playing"), self.media.playing, 0.16);
-                let glassy = self.glassy();
-                let glass_gpu = card.live && self.glass_controls_ready();
-                let (action, _) = crate::music_bar::draw_quick_controls(
-                    &card,
-                    rect.center().x - 28.0,
-                    rect.center().y,
-                    QuickControls::PrevPlayNext,
-                    self.media.playing,
-                    playing_t,
-                    glassy,
-                    glass_gpu,
-                    false,
-                    |resp, pressed| self.glass_control_scale(resp, pressed),
+        if let Some(rect) = rects.music {
+            use crate::music_bar::QuickControls;
+            let radius = rect.height() / 2.0;
+            painter.rect_filled(rect, radius, self.island_overlay_fill());
+            if glass_skin {
+                painter.rect_stroke(
+                    rect,
+                    radius,
+                    egui::Stroke::new(1.0_f32, self.glass_rim()),
+                    egui::StrokeKind::Inside,
                 );
-                if let Some(action) = action {
-                    cmds.push(self.music_bar_command(action));
-                }
             }
-            if let Some((rect, index)) = rects.quick.zip(self.taskbar_controls.quick.map(|q| q.index)) {
-                let card = Card::new(ui, Pos2::ZERO, rect.intersect(win));
-                let theme = self.pinned_canvas_theme();
-                let display = &self.pinned_displays[index];
-                let (click, repaint, animating) =
-                    display.draw_detached(&card, rect.center().x, rect.center().y, rect.width(), theme);
-                self.visible_plugin_pins.push(index);
-                self.pinned_frame.include(repaint, animating);
-                if let Some(primary) = click {
-                    let id = display.plugin.clone();
-                    self.click_pinned(ui.ctx(), &id, primary);
-                }
+            let card = Card::new(ui, Pos2::ZERO, rect.intersect(win));
+            let playing_t =
+                ui.ctx()
+                    .animate_bool_with_time(egui::Id::new("taskbar-music-playing"), self.media.playing, 0.16);
+            let glassy = self.glassy();
+            let glass_gpu = card.live && self.glass_controls_ready();
+            let (action, _) = crate::music_bar::draw_quick_controls(
+                &card,
+                rect.center().x - 28.0,
+                rect.center().y,
+                QuickControls::PrevPlayNext,
+                self.media.playing,
+                playing_t,
+                glassy,
+                glass_gpu,
+                false,
+                |resp, pressed| self.glass_control_scale(resp, pressed),
+            );
+            if let Some(action) = action {
+                cmds.push(self.music_bar_command(action));
             }
         }
-        #[cfg(not(feature = "sdk-js"))]
-        let _ = (ui, painter, glass_skin, cmds);
+        if let Some((rect, index)) = rects.quick.zip(self.taskbar_controls.quick.map(|q| q.index)) {
+            let card = Card::new(ui, Pos2::ZERO, rect.intersect(win));
+            let theme = self.pinned_canvas_theme();
+            let display = &self.pinned_displays[index];
+            let (click, repaint, animating) =
+                display.draw_detached(&card, rect.center().x, rect.center().y, rect.width(), theme);
+            self.visible_plugin_pins.push(index);
+            self.pinned_frame.include(repaint, animating);
+            if let Some(primary) = click {
+                let id = display.plugin.clone();
+                self.click_pinned(ui.ctx(), &id, primary);
+            }
+        }
         rects
     }
 }
