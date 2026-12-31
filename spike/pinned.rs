@@ -343,6 +343,10 @@ impl PinnedDisplay {
             .or(self.primary.as_ref()).unwrap_or(&PinnedPrimary::Page)
     }
 
+    pub(crate) fn is_primary_action(&self) -> bool {
+        matches!(self.target(false), PinnedPrimary::Action { .. }) && !self.masked
+    }
+
     fn press_id(&self) -> eframe::egui::Id {
         eframe::egui::Id::new(("pinned-primary-press", &self.plugin))
     }
@@ -380,7 +384,7 @@ impl PinnedDisplay {
         (self.target(vertical) != &PinnedPrimary::Page && rect.is_positive()).then_some(rect)
     }
 
-    fn interact(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, height: f32, vertical: bool)
+    fn interact(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, height: f32, vertical: bool, show_hover_label: bool)
         -> (Option<PinnedPrimary>, Option<PinnedPrimary>)
     {
         use eframe::egui::{CursorIcon, Id, Sense};
@@ -413,8 +417,10 @@ impl PinnedDisplay {
         }
         if let Some(target) = &hover {
             let response = response.on_hover_cursor(CursorIcon::PointingHand);
-            if let PinnedPrimary::Action { label, .. } = target {
-                response.on_hover_text(label);
+            if show_hover_label {
+                if let PinnedPrimary::Action { label, .. } = target {
+                    response.on_hover_text(label);
+                }
             }
         }
         (click, hover)
@@ -470,7 +476,13 @@ impl PinnedDisplay {
         vertical: bool,
         theme: CanvasTheme,
     ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
-        self.draw_at(card, x, y, width, vertical, theme, chrono::Utc::now())
+        self.draw_at(card, x, y, width, vertical, theme, chrono::Utc::now(), true)
+    }
+
+    pub(crate) fn draw_detached(
+        &self, card: &crate::paint::Card, x: f32, y: f32, width: f32, theme: CanvasTheme,
+    ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
+        self.draw_at(card, x, y, width, false, theme, chrono::Utc::now(), false)
     }
 
     fn needs_side_fallback(&self, width: f32, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -497,14 +509,14 @@ impl PinnedDisplay {
         // Keep the chosen representation as the side pill widens and fades on expansion.
         let collapsed_width = self.side_width(crate::side_dock::SIDE_BAR_W);
         let Some(name) = name.filter(|_| width > 0.0 && self.needs_side_fallback(collapsed_width, now)) else {
-            return self.draw_at(card, x, y, width, true, theme, now);
+            return self.draw_at(card, x, y, width, true, theme, now, true);
         };
         // Canvas outputs do not have a safe structured value to re-use here.
         // Only draw package metadata; the real contents remain in the plugin page.
         use crate::{paint::H, theme::{self, W}};
         let height = crate::side_dock::PINNED_HEIGHT;
         let hit_width = if self.target(true) == &PinnedPrimary::Page { width.min(collapsed_width) } else { width };
-        let (hit, hover) = self.interact(card, x, y, hit_width, height, true);
+        let (hit, hover) = self.interact(card, x, y, hit_width, height, true, true);
         let width = width.min(collapsed_width);
         let card = card.clipped(x - width / 2.0, y - height / 2.0, width, height);
         let ink = theme::WHITE;
@@ -535,14 +547,15 @@ impl PinnedDisplay {
         vertical: bool,
         theme: CanvasTheme,
         now: chrono::DateTime<chrono::Utc>,
+        show_hover_label: bool,
     ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
         if width <= 0.0 { return (None, None, false); }
         let height = if vertical && self.side_slide.is_none() && self.payroll_counter(now).is_some() {
             crate::side_dock::PINNED_HEIGHT
         } else { self.content_height(vertical) };
-        let (click, hover) = self.interact(card, x, y, width, height, vertical);
+        let (click, hover) = self.interact(card, x, y, width, height, vertical, show_hover_label);
         let (repaint, animating) = self.paint_content(card, x, y, width, vertical, theme, now);
-        self.paint_hover(card, x, y, width, vertical, hover.as_ref());
+        if show_hover_label { self.paint_hover(card, x, y, width, vertical, hover.as_ref()); }
         (click, repaint, animating)
     }
 
@@ -943,7 +956,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
                     entry = display.entry_rect(&card, 100.0, 45.0, width, false);
-                    (hit, hover) = display.interact(&card, 100.0, 45.0, width, 22.0, false);
+                    (hit, hover) = display.interact(&card, 100.0, 45.0, width, 22.0, false, true);
                 });
             });
             (hit, hover, entry)

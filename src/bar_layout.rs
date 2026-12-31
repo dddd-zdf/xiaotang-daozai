@@ -173,9 +173,12 @@ impl Layout {
     }
     pub fn balance_tail(&mut self,position:usize,extra:f32){self.widen(quota_slot(position),extra);}
     pub fn widen_clock(&mut self, extra:f32) {self.widen(CLOCK,extra);}
-    pub fn hide_clock(&mut self) {
-        let Some(center)=self.x[CLOCK].take() else{return;};
-        let removed=self.widths[CLOCK]+12.0;
+    pub fn hide_clock(&mut self) {self.hide_slot(CLOCK);}
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn hide_music(&mut self) {self.hide_slot(MUSIC);}
+    fn hide_slot(&mut self,slot:usize) {
+        let Some(center)=self.x[slot].take() else{return;};
+        let removed=self.widths[slot]+12.0;
         self.width=(self.width-removed).max(96.0);
         for x in self.x.iter_mut().flatten() {*x+=if *x<center {removed/2.0}else{-removed/2.0};}
     }
