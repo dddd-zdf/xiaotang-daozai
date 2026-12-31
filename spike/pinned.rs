@@ -485,6 +485,15 @@ impl PinnedDisplay {
         self.draw_at(card, x, y, width, false, theme, chrono::Utc::now(), false)
     }
 
+    pub(crate) fn draw_badge(
+        &self, card: &crate::paint::Card, button: eframe::egui::Rect, theme: CanvasTheme,
+    ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
+        let center = button.center();
+        let (click, _) = self.interact(card, center.x, center.y, button.width(), button.height(), false, false);
+        let (repaint, animating) = self.paint_content(card, center.x, center.y, button.width(), false, theme, chrono::Utc::now());
+        (click, repaint, animating)
+    }
+
     fn needs_side_fallback(&self, width: f32, now: chrono::DateTime<chrono::Utc>) -> bool {
         if self.side_slide.is_some() || self.payroll_counter(now).is_some() {
             return false;

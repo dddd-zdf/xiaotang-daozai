@@ -1,7 +1,21 @@
 //! Detached taskbar controls. Reservations belong to this frame. Navigation
 //! uses what actually fit while collapsed, including while the panel is open.
 use super::{egui, App, Card, Cmd, Env, Layout, Pos2, Rect, Vec2, BAR_H, MUSIC_PAGE, PAGE_NAMES};
+use crate::sdk_spike::local::PinnedDisplay;
 use crate::taskbar_lane::Lane;
+
+fn badge_width(display: &PinnedDisplay) -> f32 {
+    display.width(156.0).max(BAR_H + 4.0)
+}
+
+fn lane_width(lane: Lane, canvas: f32) -> f32 {
+    let from_center = if lane.anchor_right {
+        lane.left + lane.width
+    } else {
+        -lane.left
+    };
+    lane.width.min(canvas / 2.0 + from_center)
+}
 
 const MUSIC_WIDTH: f32 = 76.0;
 const GAP: f32 = 12.0;
@@ -23,6 +37,8 @@ struct Footprint {
 pub(super) struct TaskbarControls {
     music: bool,
     quick: Option<Action>,
+    badges: std::ops::Range<usize>,
+    badge_width: f32,
     shown: Footprint,
 }
 
@@ -30,18 +46,35 @@ pub(super) struct TaskbarControls {
 pub(crate) struct Rects {
     pub(crate) music: Option<Rect>,
     pub(crate) quick: Option<Rect>,
+    pub(crate) badges: Option<Rect>,
 }
 
 impl Rects {
     pub(super) fn contains(self, point: Pos2) -> bool {
-        self.music.is_some_and(|r| r.contains(point)) || self.quick.is_some_and(|r| r.contains(point))
+        self.music.is_some_and(|r| r.contains(point))
+            || self.quick.is_some_and(|r| r.contains(point))
+            || self.badges.is_some_and(|r| r.contains(point))
     }
 }
 
 impl TaskbarControls {
+    pub(super) fn resident_width(&self, limit: f32, lane: Option<Lane>, canvas: f32) -> f32 {
+        let available = if self.badges.is_empty() {
+            limit
+        } else {
+            lane.map_or(limit, |lane| limit.min(lane_width(lane, canvas)))
+        };
+        available - self.reserved()
+    }
+
     pub(super) fn reserved(&self) -> f32 {
         let music = if self.music { MUSIC_WIDTH + PADDING } else { 0.0 };
-        music + self.quick.map_or(0.0, |action| action.width + PADDING)
+        let badges = if self.badges.is_empty() {
+            0.0
+        } else {
+            self.badge_width + PADDING
+        };
+        music + badges + self.quick.map_or(0.0, |action| action.width + PADDING)
     }
 
     fn place(&self, lane: Lane, win: Rect, occupied: Rect) -> Rects {
@@ -64,7 +97,16 @@ impl TaskbarControls {
         let quick = self
             .quick
             .and_then(|q| adjacent(music.map_or(occupied, |r| occupied.union(r)), q.width));
-        Rects { music, quick }
+        // Leave playback and the permanent action in place as reminders come and go.
+        let badges = if self.badges.is_empty() {
+            None
+        } else {
+            adjacent(
+                music.into_iter().chain(quick).fold(occupied, Rect::union),
+                self.badge_width,
+            )
+        };
+        Rects { music, quick, badges }
     }
 }
 
@@ -104,17 +146,25 @@ impl App {
         false
     }
 
-    /// Keep inline widgets in their original order. The detached action is
-    /// last so existing slot-to-display indices remain valid.
+    pub(super) fn taskbar_badge(&self, display: &PinnedDisplay) -> bool {
+        self.taskbar_lane.is_some()
+            && self.settings.fork.taskbar_badge_actions.contains(&display.plugin)
+            && display.is_primary_action()
+    }
+
+    /// Keep each group in pin order: inline widgets, badge buttons, then the quick action.
+    /// Only the inline prefix is paired with resident slots.
     pub(super) fn plan_taskbar_controls(
         &mut self,
-        displays: &mut [crate::sdk_spike::local::PinnedDisplay],
+        displays: &mut [PinnedDisplay],
         layout: &mut Layout,
         env: &Env,
         suppress: bool,
     ) -> usize {
         self.taskbar_controls.quick = None;
         self.taskbar_controls.music = false;
+        self.taskbar_controls.badges = 0..0;
+        self.taskbar_controls.badge_width = 0.0;
         let Some(lane) = self
             .taskbar_lane
             .filter(|_| !self.open && !suppress && !self.side() && !env.fullscreen_hidden && !env.screen_locked)
@@ -137,6 +187,30 @@ impl App {
                 });
             }
         }
+        // A wide taskbar lane can extend beyond the fixed window canvas.
+        let available = lane_width(lane, self.horizontal_width);
+        if !self.settings.fork.taskbar_badge_actions.is_empty() {
+            let mut needed = layout.width + self.unread_stack_len(true) + self.taskbar_controls.reserved();
+            let mut width = 0.0;
+            for display in &displays[..inline] {
+                if self.taskbar_badge(display) {
+                    width += badge_width(display);
+                } else {
+                    needed += display.width(58.0) + GAP;
+                }
+            }
+            if width > 0.0 && needed + width + PADDING <= available {
+                let end = inline;
+                for i in (0..end).rev() {
+                    if self.taskbar_badge(&displays[i]) {
+                        displays[i..inline].rotate_left(1);
+                        inline -= 1;
+                    }
+                }
+                self.taskbar_controls.badges = inline..end;
+                self.taskbar_controls.badge_width = width;
+            }
+        }
         if self.settings.fork.taskbar_music_capsule
             && self.module_on(MUSIC_PAGE)
             && self.media.is_music()
@@ -146,7 +220,12 @@ impl App {
         {
             let pins: f32 = displays[..inline].iter().map(|d| d.width(156.0).min(58.0) + GAP).sum();
             let needed = layout.width + pins + self.unread_stack_len(true) + self.taskbar_controls.reserved();
-            if lane.width >= needed + MUSIC_WIDTH + PADDING + GAP {
+            let space = if self.taskbar_controls.badges.is_empty() {
+                lane.width
+            } else {
+                available
+            };
+            if space >= needed + MUSIC_WIDTH + PADDING + GAP {
                 self.taskbar_controls.music = true;
                 layout.hide_music();
             }
@@ -189,8 +268,7 @@ impl App {
                 }
             }
         }
-        if let Some(rect) = rects.music {
-            use crate::music_bar::QuickControls;
+        for rect in rects.music.into_iter().chain(rects.badges) {
             let radius = rect.height() / 2.0;
             painter.rect_filled(rect, radius, self.island_overlay_fill());
             if glass_skin {
@@ -201,6 +279,27 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
             }
+        }
+        if let Some(rect) = rects.badges {
+            let theme = self.pinned_canvas_theme();
+            let mut left = rect.left();
+            for index in self.taskbar_controls.badges.clone() {
+                let display = &self.pinned_displays[index];
+                let width = badge_width(display);
+                let button = Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(width, rect.height()));
+                let card = Card::new(ui, Pos2::ZERO, button);
+                let (click, repaint, animating) = display.draw_badge(&card, button, theme);
+                self.visible_plugin_pins.push(index);
+                self.pinned_frame.include(repaint, animating);
+                if let Some(primary) = click {
+                    let id = display.plugin.clone();
+                    self.click_pinned(ui.ctx(), &id, primary);
+                }
+                left += width;
+            }
+        }
+        if let Some(rect) = rects.music {
+            use crate::music_bar::QuickControls;
             let card = Card::new(ui, Pos2::ZERO, rect.intersect(win));
             let playing_t =
                 ui.ctx()
