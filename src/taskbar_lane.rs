@@ -108,11 +108,16 @@ fn free_slot(window: isize, bar: Bounds, occupied: &[(i32, i32)], scale: f32, sp
 }
 
 #[cfg(windows)]
+#[path = "fork/taskbar_buttons.rs"]
+mod taskbar_buttons;
+
+#[cfg(windows)]
 pub use watch::Watch;
 
 #[cfg(windows)]
 mod watch {
     use super::*;
+    use super::taskbar_buttons::ButtonCache;
     use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
     use std::time::Duration;
     use windows::core::{w, Interface, PCWSTR};
@@ -128,7 +133,7 @@ mod watch {
     struct Target { screen: Bounds, work: Bounds, scale: f32, island: isize, spot: TaskbarSpot }
 
     #[derive(Default)]
-    struct Shared { stop: AtomicBool, paused: AtomicBool, target: Mutex<Option<Target>>, slot: Mutex<Option<Slot>> }
+    struct Shared { cache_buttons: AtomicBool, stop: AtomicBool, paused: AtomicBool, target: Mutex<Option<Target>>, slot: Mutex<Option<Slot>> }
 
     /// 后台读取任务栏空位，并在任务栏盖到岛仔上面时唤醒界面。
     pub struct Watch { shared: Arc<Shared> }
@@ -139,6 +144,11 @@ mod watch {
             let state = shared.clone();
             let _ = std::thread::Builder::new().name("daozai-taskbar-lane".into()).spawn(move || unsafe { run(&state, wake) });
             Self { shared }
+        }
+
+        /// Opt in only while the fork's detached taskbar controls are enabled.
+        pub fn cache_buttons(&self, enabled: bool) {
+            self.shared.cache_buttons.store(enabled, Ordering::Relaxed);
         }
 
         /// 更新所在屏幕，返回最近一次读到的空位。
@@ -167,13 +177,17 @@ mod watch {
                 let _ = timed.SetTransactionTimeout(1500);
             }
             let (mut tick, mut failures, mut last_target) = (0u32, 0u32, None);
+            let mut scans = ButtonCache::default();
             while let Some(ui) = ui.as_ref().filter(|_| !shared.stop.load(Ordering::Relaxed)) {
                 let target = *shared.target.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(target) = target.filter(|_| !shared.paused.load(Ordering::Relaxed)) {
                     let previous = *shared.slot.lock().unwrap_or_else(|e| e.into_inner());
                     if tick % SCAN_TICKS == 0 || last_target != Some(target) {
+                        let cached = shared.cache_buttons.load(Ordering::Relaxed);
+                        if !cached || last_target != Some(target) { scans = ButtonCache::default(); }
                         last_target = Some(target);
-                        let read = scan(ui, target, previous);
+                        let read = scan(ui, target, previous, cached.then_some(&mut scans));
+                        if !matches!(read, Scan::Read(Some(_))) { scans = ButtonCache::default(); }
                         let slot = match read { Scan::Read(slot) => slot, _ => None };
                         failures = if slot.is_some() || matches!(read, Scan::Unreadable) { 0 } else { failures + 1 };
                         // 右键菜单、开始菜单打开时按钮可能读不到，任务栏还在就留在原位。
@@ -185,6 +199,8 @@ mod watch {
                     } else if previous.is_some_and(|slot| above(HWND(slot.window as _), HWND(target.island as _))) {
                         wake();
                     }
+                } else if shared.cache_buttons.load(Ordering::Relaxed) {
+                    last_target = None;
                 }
                 tick = tick.wrapping_add(1);
                 std::thread::sleep(TICK);
@@ -240,13 +256,16 @@ mod watch {
             w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut size)).is_ok() && value != 0
     }
 
-    unsafe fn scan(ui: &IUIAutomation, target: Target, previous: Option<Slot>) -> Scan {
+    unsafe fn scan(ui: &IUIAutomation, target: Target, previous: Option<Slot>, cache: Option<&mut ButtonCache>) -> Scan {
         let Some((hwnd, bar)) = find_bar(target, previous.map(|slot| slot.window)) else { return Scan::Missing };
-        let Ok(mut occupied) = buttons(ui, hwnd, bar) else { return Scan::Unreadable };
-        if occupied.is_empty() { return Scan::Unreadable; }
-        if let Some(tray) = FindWindowExW(hwnd, None, w!("TrayNotifyWnd"), PCWSTR::null()).ok().and_then(|tray| window_bounds(tray)) {
-            occupied.push((tray.left, tray.right));
-        }
+        let tray = FindWindowExW(hwnd, None, w!("TrayNotifyWnd"), PCWSTR::null()).ok().and_then(|tray| window_bounds(tray));
+        let read = || buttons(ui, hwnd, bar).ok();
+        let occupied = match cache {
+            Some(cache) => cache.read(hwnd, bar, tray, read),
+            None => read(),
+        };
+        let Some(mut occupied) = occupied.filter(|buttons| !buttons.is_empty()) else { return Scan::Unreadable };
+        if let Some(tray) = tray { occupied.push((tray.left, tray.right)); }
         occupied.extend(foreign_children(hwnd));
         let light = light_taskbar();
         Scan::Read(free_slot(hwnd.0 as isize, bar, &occupied, target.scale, target.spot, previous).map(|slot| Slot { light, ..slot }))
@@ -295,8 +314,15 @@ mod watch {
                 let Some((hwnd, bar)) = find_bar(target, None) else { println!("{}：没有底部任务栏", display.label); continue };
                 println!("{} {bar:?} 按钮 {:?} 外来 {:?}", display.label, buttons(&ui, hwnd, bar), foreign_children(hwnd));
                 let start = std::time::Instant::now();
-                for _ in 0..20 { scan(&ui, target, None); }
-                println!("空位 {:?}，单次扫描 {:?}", scan(&ui, target, None), start.elapsed() / 20);
+                let direct = scan(&ui, target, None, None);
+                for _ in 1..20 { scan(&ui, target, None, None); }
+                let uncached = start.elapsed() / 20;
+                let mut cache = ButtonCache::default();
+                let start = std::time::Instant::now();
+                let first = scan(&ui, target, None, Some(&mut cache));
+                for _ in 1..20 { scan(&ui, target, None, Some(&mut cache)); }
+                let stable = start.elapsed() / 20;
+                println!("Direct {direct:?} {uncached:?}, cached {first:?} {stable:?}");
             }
         }
     }

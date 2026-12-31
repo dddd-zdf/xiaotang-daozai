@@ -847,6 +847,9 @@ impl eframe::App for Shell {
                 let ctx=ctx.clone();
                 self.taskbar_watch=wanted.then(||daozai::taskbar_lane::Watch::start(move||ctx.request_repaint_of(egui::ViewportId::ROOT)));
             }
+            if let Some(watch) = &self.taskbar_watch {
+                watch.cache_buttons(in_taskbar && self.app.settings.fork.detached_controls());
+            }
             // 自动隐藏的任务栏没有固定空位，先按底部停靠处理。
             let slot=display.filter(|d|d.auto_bottom==0)
                 .and_then(|d|self.taskbar_watch.as_ref()?.slot(d,self.native.as_ref()?.handle(),self.app.settings.taskbar_spot,self.hidden));
