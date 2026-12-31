@@ -940,7 +940,7 @@ impl PinnedFrame {
     }
 }
 
-#[path = "taskbar_controls.rs"]
+#[path = "fork/taskbar_controls.rs"]
 mod taskbar_controls;
 use taskbar_controls::TaskbarControls;
 
@@ -3072,13 +3072,13 @@ impl App {
 
     /// Temporarily use a free display without changing the saved display preference.
     pub fn fullscreen_home_bounds(&self)->Option<crate::display_layout::Bounds> {
-        if !self.settings.fullscreen_fallback || self.follows_cursor() {return None;}
+        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {return None;}
         crate::display_layout::selected(&self.displays,&self.settings.display_id).map(|display|display.bounds)
     }
 
     pub fn update_fullscreen_fallback(&mut self,home:Option<crate::display_layout::Fullscreen>,active:Option<crate::display_layout::Fullscreen>) {
         use crate::display_layout::{selected,fullscreen_fallback_display};
-        if !self.settings.fullscreen_fallback || self.follows_cursor() {self.fullscreen_fallback_display=None;return;}
+        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {self.fullscreen_fallback_display=None;return;}
         // An explicit position drag takes priority over automatic relocation.
         if self.dragging_position() {
             if self.fullscreen_fallback_display.as_ref().is_some_and(|id|!self.displays.iter().any(|d|d.id==*id)) {self.fullscreen_fallback_display=None;}

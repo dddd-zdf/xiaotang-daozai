@@ -1297,13 +1297,13 @@ function action(input) { return result(input.action.id==="off"?"Clicked "+input.
     h.app.settings.dock=Dock::Bottom;
     h.app.settings.taskbar=true;
     h.app.settings.taskbar_pill=true;
-    h.app.settings.taskbar_quick_action=id.into();
+    h.app.settings.fork.taskbar_quick_action=id.into();
     h.app.settings.pet=false;
     h.app.settings.notifications=true;
     let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
     for (anchor_right,pending,music) in [(false,false,false),(true,false,false),(false,true,true),(true,true,true)] {
-        h.app.settings.taskbar_music_capsule=music;
-        h.app.settings.taskbar_controls_only=music;
+        h.app.settings.fork.taskbar_music_capsule=music;
+        h.app.settings.fork.taskbar_controls_only=music;
         h.media=if music {crate::smtc::NowPlaying{source:"spotify.exe".into(),title:"Track".into(),artist:"Artist".into(),playing:false,
             duration:120.0,playback_type:crate::smtc::MediaKind::Music,..Default::default()}}else{Default::default()};
         h.app.health_pending=[pending,pending];
@@ -1368,7 +1368,7 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
         h.app.settings.dock=Dock::Bottom;
         h.app.settings.taskbar=true;
         h.app.settings.taskbar_pill=true;
-        h.app.settings.taskbar_music_capsule=true;
+        h.app.settings.fork.taskbar_music_capsule=true;
         h.app.settings.island_lyrics=false;
         h.app.settings.pet=false;
         h.app.settings.expand_on_click=click_open;
@@ -1399,7 +1399,7 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
             assert_eq!(h.cmds.iter().filter(|cmd|matches!(cmd,Cmd::Media(_))).collect::<Vec<_>>(),vec![&Cmd::Media(action)]);
             assert!(!h.app.open,"transport click must not expand main island");
         }
-        h.app.settings.taskbar_music_capsule=false;
+        h.app.settings.fork.taskbar_music_capsule=false;
         for _ in 0..60 {island_drag_frame(&mut h,bounds,1.0,None,None);}
         assert!(h.app.taskbar_rects(win, h.app.last_island).music.is_none(),"setting disables capsule");
     }
@@ -1413,8 +1413,8 @@ fn taskbar_static_music_capsule_sleeps_between_playback_changes() {
     h.app.settings.dock = Dock::Bottom;
     h.app.settings.taskbar = true;
     h.app.settings.taskbar_pill = true;
-    h.app.settings.taskbar_controls_only = true;
-    h.app.settings.taskbar_music_capsule = true;
+    h.app.settings.fork.taskbar_controls_only = true;
+    h.app.settings.fork.taskbar_music_capsule = true;
     h.app.settings.pet = false;
     h.app.settings.island_lyrics = false;
     h.app.settings.skin = crate::model::Skin::Classic;
@@ -1425,7 +1425,7 @@ fn taskbar_static_music_capsule_sleeps_between_playback_changes() {
         duration: 120.0, playback_type: MediaKind::Music, ..Default::default() };
     for (playing, detached) in [(false, true), (true, true), (true, false)] {
         h.media.playing = playing;
-        h.app.settings.taskbar_music_capsule = detached;
+        h.app.settings.fork.taskbar_music_capsule = detached;
         for _ in 0..140 { h.frame(vec![]); }
         let delay = h.frame_at_refresh(vec![], 60.0);
         assert!(!h.app.open);

@@ -75,11 +75,11 @@ impl App {
         let Some(lane) = self.taskbar_lane else {
             return false;
         };
-        if !self.settings.in_taskbar() || !self.settings.taskbar_controls_only {
+        if !self.settings.in_taskbar() || !self.settings.fork.taskbar_controls_only {
             return false;
         }
         if page == MUSIC_PAGE {
-            return self.settings.taskbar_music_capsule
+            return self.settings.fork.taskbar_music_capsule
                 && self
                     .taskbar_controls
                     .shown
@@ -102,7 +102,7 @@ impl App {
             return page
                 .checked_sub(PAGE_NAMES.len())
                 .and_then(|i| self.status_pages.get(i))
-                .is_some_and(|(id, _)| id == &self.settings.taskbar_quick_action);
+                .is_some_and(|(id, _)| id == &self.settings.fork.taskbar_quick_action);
         }
         false
     }
@@ -127,9 +127,9 @@ impl App {
         };
 
         let mut inline = displays.len();
-        if !self.settings.taskbar_quick_action.is_empty() {
+        if !self.settings.fork.taskbar_quick_action.is_empty() {
             if let Some(i) = displays.iter().position(|display| {
-                display.plugin == self.settings.taskbar_quick_action
+                display.plugin == self.settings.fork.taskbar_quick_action
                     && display.is_primary_action()
                     && lane.width >= layout.width + display.width(156.0).max(24.0) + 32.0
             }) {
@@ -141,7 +141,7 @@ impl App {
                 });
             }
         }
-        if self.settings.taskbar_music_capsule
+        if self.settings.fork.taskbar_music_capsule
             && self.module_on(MUSIC_PAGE)
             && self.media.is_music()
             && !self.island_lyrics_active()

@@ -3946,7 +3946,7 @@ impl App {
                                 ui.separator();
                                 setting_row(ui,crate::tr!("全屏时切换屏幕", "Move to Another Display in Full Screen"),
                                     crate::tr!("当前屏幕被全屏应用占用时，暂时移动到其他屏幕。", "Temporarily move to a free display instead of hiding; return when full-screen activity ends."),
-                                    &mut self.settings.fullscreen_fallback);
+                                    &mut self.settings.fork.fullscreen_fallback);
                             }
                             ui.separator();
                             #[cfg(windows)]
