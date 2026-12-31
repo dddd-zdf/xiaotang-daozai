@@ -465,21 +465,62 @@ impl FullscreenWindow {
 
 // 后台负责在窗口原地切换全屏时唤醒界面，前台切换事件可立即刷新同一份采样。
 pub fn fullscreen(foreground_changed: bool) -> Option<crate::display_layout::Fullscreen> {
+    fullscreen_with_home(foreground_changed,None).0
+}
+
+/// Keep a previously detected fullscreen home window while interacting with the other monitor.
+/// Reuse the existing detector; no new watcher or window enumeration is needed.
+pub fn fullscreen_with_home(foreground_changed:bool, home:Option<crate::display_layout::Bounds>)
+    -> (Option<crate::display_layout::Fullscreen>,Option<crate::display_layout::Fullscreen>) {
+    use crate::display_layout::{Bounds,Fullscreen};
     use std::sync::Mutex;
+    type Sample=(Option<Fullscreen>,Option<Fullscreen>);
     struct Tracker {
         last: Option<FullscreenWindow>,
-        sample: Option<(Instant, Option<crate::display_layout::Fullscreen>)>,
+        home_window: Option<(Foreground,Fullscreen)>,
+        sample: Option<(Instant,Option<Bounds>,Sample)>,
     }
-    static TRACKER: Mutex<Tracker> = Mutex::new(Tracker { last: None, sample: None });
-    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    static TRACKER: Mutex<Tracker> = Mutex::new(Tracker { last: None, home_window:None, sample: None });
+    let mut tracker=TRACKER.lock().unwrap_or_else(|e|e.into_inner());
     if !foreground_changed {
-        if let Some((at, activity)) = tracker.sample {
-            if at.elapsed() < Duration::from_millis(90) { return activity; }
+        if let Some((at,previous_home,sample))=tracker.sample {
+            if previous_home==home && at.elapsed()<Duration::from_millis(90){return sample;}
         }
     }
-    let activity = unsafe { fullscreen_for_window(GetForegroundWindow(), &mut tracker.last) };
-    tracker.sample = Some((Instant::now(), activity));
-    activity
+    let hwnd=unsafe{GetForegroundWindow()};
+    let active=unsafe{fullscreen_for_window(hwnd,&mut tracker.last)};
+    let home_activity=if let Some(home)=home {
+        if let Some(full)=active.filter(|full|full.monitor==home) {
+            tracker.home_window=tracker.last.as_ref().map(|window|(window.foreground,full));
+            Some(full)
+        }else{
+            tracker.home_window=tracker.home_window.filter(|(previous,full)|unsafe{
+                let owner=HWND(previous.hwnd as *mut _);
+                let still_covers=full.monitor==home && covering_monitor(owner)==Some(home)
+                    && foreground_info(owner).pid==previous.pid;
+                if !still_covers{return false;}
+                let own=!hwnd.0.is_null() && foreground_info(hwnd).pid==GetCurrentProcessId();
+                let on_home=monitor_bounds(hwnd)==Some(home);
+                keep_home_fullscreen(still_covers,on_home,own)
+            });
+            tracker.home_window.map(|(_,full)|full)
+        }
+    }else{tracker.home_window=None;None};
+    let sample=(active,home_activity);
+    tracker.sample=Some((Instant::now(),home,sample));
+    sample
+}
+
+fn keep_home_fullscreen(still_covers:bool,foreground_on_home:bool,own_window:bool)->bool {
+    still_covers && (!foreground_on_home || own_window)
+}
+
+unsafe fn monitor_bounds(hwnd:HWND)->Option<crate::display_layout::Bounds> {
+    if hwnd.0.is_null(){return None;}
+    let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
+    if !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mut info).as_bool(){return None;}
+    let r=info.rcMonitor;
+    Some(crate::display_layout::Bounds{left:r.left,top:r.top,right:r.right,bottom:r.bottom})
 }
 
 unsafe fn fullscreen_for_window(hwnd: HWND, last: &mut Option<FullscreenWindow>) -> Option<crate::display_layout::Fullscreen> {
@@ -515,6 +556,15 @@ mod fullscreen_follow_tests {
     use super::*;
 
     const MAX: Foreground = Foreground { hwnd: 100, pid: 7, root_owner: 100, app_window: true };
+
+    #[test]
+    fn fullscreen_home_retention_only_while_it_still_covers_the_display() {
+        assert!(keep_home_fullscreen(true,false,false)); // another monitor focused
+        assert!(keep_home_fullscreen(true,true,true)); // interacting with Daozai
+        assert!(!keep_home_fullscreen(true,true,false)); // another app on home
+        assert!(!keep_home_fullscreen(false,false,false)); // fullscreen closed/minimized
+        assert!(!keep_home_fullscreen(false,true,true));
+    }
 
     #[test]
     fn fullscreen_game_hints_distinguish_borderless_games_from_video_and_editors() {

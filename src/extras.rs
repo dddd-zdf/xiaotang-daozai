@@ -3941,6 +3941,13 @@ impl App {
                             settings_search_focus::row(ui, Target::Fullscreen, |ui| setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen));
                             ui.separator();
                             settings_search_focus::row(ui, Target::FullscreenGame, |ui| setting_row(ui,crate::tr!("游戏全屏防误触", "Full-Screen Game Protection"),crate::tr!("识别到同屏全屏游戏时收起岛仔，鼠标经过也不会展开", "Keep Daozai closed while a full-screen game is active on this display."),&mut self.settings.fullscreen_game_guard));
+                            #[cfg(windows)]
+                            {
+                                ui.separator();
+                                setting_row(ui,crate::tr!("全屏时切换屏幕", "Move to Another Display in Full Screen"),
+                                    crate::tr!("当前屏幕被全屏应用占用时，暂时移动到其他屏幕。", "Temporarily move to a free display instead of hiding; return when full-screen activity ends."),
+                                    &mut self.settings.fullscreen_fallback);
+                            }
                             ui.separator();
                             #[cfg(windows)]
                             let supported = crate::native::Window::capture_exclusion_supported();
