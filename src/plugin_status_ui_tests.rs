@@ -1404,3 +1404,36 @@ fn taskbar_music_capsule_dispatches_controls_without_expansion() {
         assert!(h.app.taskbar_music_rect(win,h.app.last_island).is_none(),"setting disables capsule");
     }
 }
+
+#[test]
+fn taskbar_static_music_capsule_sleeps_between_playback_changes() {
+    use crate::{app::MUSIC_PAGE, display_layout::Bounds, model::Dock, smtc::{MediaKind, NowPlaying}};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    h.app.settings.dock = Dock::Bottom;
+    h.app.settings.taskbar = true;
+    h.app.settings.taskbar_pill = true;
+    h.app.settings.taskbar_controls_only = true;
+    h.app.settings.taskbar_music_capsule = true;
+    h.app.settings.pet = false;
+    h.app.settings.island_lyrics = false;
+    h.app.settings.skin = crate::model::Skin::Classic;
+    h.app.set_page_visible(MUSIC_PAGE, true);
+    h.app.set_taskbar_slot(Some(taskbar_test_slot(15, 715, false)));
+    h.app.update_taskbar_lane(Some(Bounds { left: 0, top: 0, right: 1920, bottom: 1200 }), 1.0);
+    h.media = NowPlaying { source: "spotify.exe".into(), title: "Track".into(), artist: "Artist".into(),
+        duration: 120.0, playback_type: MediaKind::Music, ..Default::default() };
+    for (playing, detached) in [(false, true), (true, true), (true, false)] {
+        h.media.playing = playing;
+        h.app.settings.taskbar_music_capsule = detached;
+        for _ in 0..140 { h.frame(vec![]); }
+        let delay = h.frame_at_refresh(vec![], 60.0);
+        assert!(!h.app.open);
+        assert_eq!(h.app.taskbar_music_rect(h.window(), h.app.last_island).is_some(), detached);
+        if detached {
+            assert!(delay >= Duration::from_millis(500), "static capsule requested {delay:?}");
+        } else {
+            assert!(delay <= Duration::from_millis(34), "inline bars must still animate");
+        }
+    }
+}
