@@ -953,6 +953,10 @@ pub struct App {
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
     #[cfg(feature="sdk-js")]
+    detached_taskbar_pin: Option<usize>,
+    taskbar_quick_reserve: f32,
+    taskbar_music_reserve: f32,
+    #[cfg(feature="sdk-js")]
     pub(crate) visible_plugin_pins: Vec<usize>,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_entry_rects: Vec<(model::Dock, Rect)>,
@@ -1318,6 +1322,10 @@ impl App {
             plugin_keyboard: None,
             #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
+            #[cfg(feature="sdk-js")]
+            detached_taskbar_pin: None,
+            taskbar_quick_reserve: 0.0,
+            taskbar_music_reserve: 0.0,
             #[cfg(feature="sdk-js")]
             visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
@@ -2238,6 +2246,12 @@ impl App {
     }
 
     pub fn show_page(&mut self,page:usize) {
+        if self.settings.taskbar && self.settings.taskbar_controls_only {
+            if page==MUSIC_PAGE && self.settings.taskbar_music_capsule {return;}
+            #[cfg(feature="sdk-js")]
+            if page.checked_sub(PAGE_NAMES.len()).and_then(|index|self.status_pages.get(index))
+                .is_some_and(|(id,_)|id==&self.settings.taskbar_quick_action) {return;}
+        }
         if !self.module_on(page) {
             self.open_page_settings(page);
             return;
@@ -2613,7 +2627,7 @@ impl App {
         { 0 }
     }
 
-    fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
+    pub(crate) fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
         #[cfg(feature="sdk-js")]
         let status_pages = self.status_pages.as_slice();
         #[cfg(not(feature="sdk-js"))]
@@ -2628,7 +2642,9 @@ impl App {
         use model::OrderedPage;
         model::ordered_pages(&settings.page_order, &settings.plugin_page_order, status_pages.iter().map(|(id, _)| id.as_str()))
             .filter_map(move |page| match page {
-                OrderedPage::Builtin(page) => (settings.visible_pages[page] && !settings.merged_into_office(page)).then_some(page),
+                OrderedPage::Builtin(page) => (settings.visible_pages[page] && !settings.merged_into_office(page)
+                    && !(page==MUSIC_PAGE && settings.taskbar && settings.taskbar_controls_only && settings.taskbar_music_capsule)).then_some(page),
+                OrderedPage::Plugin(id) if settings.taskbar && settings.taskbar_controls_only && id==settings.taskbar_quick_action => None,
                 OrderedPage::Plugin(id) => status_pages.iter().position(|(source, _)| source == id)
                     .map(|index| PAGE_NAMES.len() + index),
             })
@@ -3556,10 +3572,35 @@ impl App {
             let (mut displays, repaint) = self.plugins.pinned_displays(self.open || suppress);
             self.pinned_frame = PinnedFrame { repaint_after: repaint, animating: false };
             for display in &mut displays { display.measure_width(ui); }
+            self.detached_taskbar_pin=None;
+            self.taskbar_quick_reserve=0.0;
+            self.taskbar_music_reserve=0.0;
+            if let Some(lane)=self.taskbar_lane.filter(|_| !self.open && !suppress) {
+                if let Some(index)=displays.iter().position(|display|
+                    display.plugin==self.settings.taskbar_quick_action && display.is_primary_action()
+                    && lane.width>=layout.width+display.width(156.0)+32.0) {
+                    let display=displays.remove(index);
+                    self.taskbar_quick_reserve=display.width(156.0).max(24.0)+16.0;
+                    self.detached_taskbar_pin=Some(displays.len());
+                    displays.push(display);
+                }
+            }
             let previous_pinned_width = self.pinned_horizontal_width;
             self.pinned_horizontal_width = WIN_W;
             if !self.side() {
-                let widths: Vec<_> = displays.iter().map(|display| display.width(156.0)).collect();
+                let inline_count=self.detached_taskbar_pin.unwrap_or(displays.len());
+                let widths: Vec<_> = displays[..inline_count].iter().map(|display| display.width(156.0)).collect();
+                // A separate transport capsule should never crowd out the resident widgets.
+                if self.settings.taskbar_music_capsule && !self.open && !suppress
+                    && self.module_on(MUSIC_PAGE) && self.media.is_music()
+                    && !self.island_lyrics_active() && !self.effective_minimal()
+                    && self.notice.is_none() && !env.fullscreen_hidden && !env.screen_locked
+                    && self.taskbar_lane.is_some_and(|lane|
+                        lane.width >= layout.width + widths.iter().map(|w| w.min(58.0)+12.0).sum::<f32>()
+                            + self.unread_stack_len(true) + self.taskbar_quick_reserve + 92.0 + 12.0) {
+                    self.taskbar_music_reserve=92.0;
+                    layout.hide_music();
+                }
                 let pinned_width = if self.open && !suppress && self.render_compat_running
                     && self.placement_offset() == 0.0 && self.position_drag.is_none()
                     && self.drag_glide.is_none() && self.w.settled(self.panel_width()) && self.h.settled(self.expanded_height()) {
@@ -3568,9 +3609,9 @@ impl App {
                 } else {
                     widths.iter().map(|width| width + 12.0).sum()
                 };
-                if pinned_width > 0.0 {
+                if pinned_width > 0.0 || self.taskbar_music_reserve > 0.0 {
                     self.pinned_horizontal_width =
-                        (layout.width + pinned_width + 32.0 + self.unread_stack_len(true)).max(WIN_W);
+                        (layout.width + pinned_width + self.taskbar_quick_reserve + self.taskbar_music_reserve + 32.0 + self.unread_stack_len(true)).max(WIN_W);
                     if self.open && self.pinned_horizontal_width > previous_pinned_width
                         && self.pinned_horizontal_width > self.horizontal_width {
                         ctx.request_repaint();
@@ -3694,7 +3735,16 @@ impl App {
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
         let over_bridge=self.taskbar_bridge(win,self.last_island).zip(env.cursor).is_some_and(|(r,c)|r.contains(c));
-        let inside = !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
+        #[cfg(feature="sdk-js")]
+        let over_quick={
+            let occupied=badge.map_or(self.last_island,|r|self.last_island.union(r));
+            env.cursor.is_some_and(|c|
+                self.taskbar_music_rect(win,occupied).into_iter()
+                    .chain(self.taskbar_quick_rect(win,occupied)).any(|rect|rect.contains(c)))
+        };
+        #[cfg(not(feature="sdk-js"))]
+        let over_quick=false;
+        let inside = !over_quick && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 翻页和列表滚动会消耗滚轮增量，必须在处理它们之前记录手动输入。
         let hover_enabled=self.settings.hover_switch_pages && can_keep_hover;
@@ -3733,7 +3783,7 @@ impl App {
         self.page_scroll_area=self.page_scroll_area.filter(|area|self.open && !self.hover_lock
             && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c|area.contains(c))
             && !ctx.input(|i|i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)));
-        let page_hover=inside || near_strip || self.page_scroll_area.is_some();
+        let page_hover=!over_quick && (inside || near_strip || self.page_scroll_area.is_some());
         // 展开时，穿过面板到通知图标之间的空隙也算悬停；按钮仍只在图标本身响应点击。
         let on_notice=env.cursor.is_some_and(|c|badge.into_iter().chain(notice).any(|mut r|{
             if self.open {
@@ -4231,7 +4281,7 @@ impl App {
                 if button.clicked(){
                     if let Some(kind)=a.health(){
                         self.touch_consume_notice_click();
-                        self.confirm_health_reminder(kind);
+                        self.activate_health_badge(kind);
                     }else{self.notice_details=!self.notice_details;}
                 }
             }else if let Some(at)=self.notification_bell(){
@@ -4343,6 +4393,45 @@ impl App {
         if !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         // 收起状态轻点的通用展开放在界面处理之后：常驻天气/系统性能等图标点击已在界面里展开对应页，不会被这里改走第一页。
+        #[cfg(feature="sdk-js")]
+        let music_rect=self.taskbar_music_rect(win,messenger_rect.map_or(panel,|r|panel.union(r))).filter(|_|!env.fullscreen_hidden && !env.screen_locked);
+        #[cfg(not(feature="sdk-js"))]
+        let music_rect:Option<Rect>=None;
+        #[cfg(feature="sdk-js")]
+        if let Some(rect)=music_rect {
+            use crate::music_bar::{MusicBarAction,QuickControls};
+            let radius=rect.height()/2.0;
+            painter.rect_filled(rect,radius,self.island_overlay_fill());
+            if glass_skin {painter.rect_stroke(rect,radius,egui::Stroke::new(1.0,self.glass_rim()),egui::StrokeKind::Inside);}
+            let card=Card::new(ui,Pos2::ZERO,rect.intersect(win));
+            let playing_t=ctx.animate_bool_with_time(egui::Id::new("taskbar-music-playing"),self.media.playing,0.16);
+            let glassy=self.glassy();
+            let glass_gpu=card.live && self.glass_controls_ready();
+            let (action,_)=crate::music_bar::draw_quick_controls(&card,rect.center().x-28.0,rect.center().y,
+                QuickControls::PrevPlayNext,self.media.playing,playing_t,glassy,glass_gpu,false,
+                |resp,pressed| self.glass_control_scale(resp,pressed));
+            match action {
+                Some(MusicBarAction::Prev)=>{self.music_restart_at=Some(self.t);self.music_seek_ui=None;cmds.push(Cmd::Media(Transport::Prev));}
+                Some(MusicBarAction::Toggle)=>cmds.push(Cmd::Media(Transport::Toggle)),
+                Some(MusicBarAction::Next)=>{self.music_restart_at=Some(self.t);self.music_seek_ui=None;cmds.push(Cmd::Media(Transport::Next));}
+                None=>{}
+            }
+        }
+        #[cfg(feature="sdk-js")]
+        let quick_rect=self.taskbar_quick_rect(win,messenger_rect.map_or(panel,|r|panel.union(r))).filter(|_|!env.fullscreen_hidden && !env.screen_locked);
+        #[cfg(not(feature="sdk-js"))]
+        let quick_rect:Option<Rect>=None;
+        #[cfg(feature="sdk-js")]
+        if let Some((rect,index))=quick_rect.zip(self.detached_taskbar_pin) {
+            let card=Card::new(ui,Pos2::ZERO,rect.intersect(win));
+            let theme=self.pinned_canvas_theme();
+            let display=&self.pinned_displays[index];
+            let id=display.plugin.clone();
+            let (click,repaint,animating)=display.draw_detached(&card,rect.center().x,rect.center().y,rect.width(),theme);
+            self.visible_plugin_pins.push(index);
+            self.pinned_frame.include(repaint,animating);
+            if let Some(primary)=click {self.click_pinned(&ctx,&id,primary);}
+        }
         self.touch_finish_open_tap();
         if click_open && !self.open && !hotkey_closed && !on_notice {
             self.hover_lock=false;
@@ -4374,6 +4463,8 @@ impl App {
         };
         region=orient(region);
         if click_strip && !self.open {region=panel;}
+        if let Some(rect)=music_rect {region=region.union(rect);}
+        if let Some(rect)=quick_rect {region=region.union(rect);}
         if !self.open {self.nav_hold=None;}
         let nav_hold=self.nav_hold.map(|(_,at)|Rect::from_center_size(at,Vec2::splat((NAV_ARROW_HIT_RADIUS+4.0)*2.0)));
         if let Some(r)=nav_hold {region=region.union(r);}
@@ -4417,6 +4508,8 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
+            if let Some(rect)=music_rect {shapes.push(GlassShape::Round(rel(rect),rect.height()/2.0));}
+            if let Some(rect)=quick_rect {shapes.push(GlassShape::Round(rel(rect),6.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         };
@@ -4575,7 +4668,7 @@ impl App {
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
             watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
             click_through: minimal_strip && !click_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).chain(music_rect).chain(quick_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
@@ -4733,7 +4826,33 @@ impl App {
             self.screen.map_or(self.horizontal_width, |screen| screen.width().min(self.horizontal_width)) - 32.0
         };
         let limit=self.taskbar_lane.map_or(limit,|lane|limit.min(lane.width));
-        (limit - self.unread_stack_len(!self.side())).max(1.0)
+        (limit - self.unread_stack_len(!self.side()) - self.taskbar_quick_reserve - self.taskbar_music_reserve).max(1.0)
+    }
+
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn taskbar_quick_rect(&self,win:Rect,occupied:Rect)->Option<Rect> {
+        let index=self.detached_taskbar_pin?;
+        let width=self.pinned_displays.get(index)?.width(156.0).max(24.0);
+        let occupied=self.taskbar_music_rect(win,occupied).map_or(occupied,|music|occupied.union(music));
+        self.taskbar_adjacent_rect(win,occupied,width)
+    }
+
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn taskbar_music_rect(&self,win:Rect,occupied:Rect)->Option<Rect> {
+        if self.taskbar_music_reserve<=0.0 {return None;}
+        self.taskbar_adjacent_rect(win,occupied,76.0)
+    }
+
+    #[cfg(feature="sdk-js")]
+    fn taskbar_adjacent_rect(&self,win:Rect,occupied:Rect,width:f32)->Option<Rect> {
+        let lane=self.taskbar_lane?;
+        if self.open || self.notice.is_some() || self.taskbar_lift.pos>0.1 {return None;}
+        let x=if lane.anchor_right {occupied.left()-12.0-width/2.0}else{occupied.right()+12.0+width/2.0};
+        let center=Pos2::new(x,win.bottom()-lane.height/2.0);
+        let rect=Rect::from_center_size(center,Vec2::new(width,BAR_H.min(lane.height)));
+        let left=win.center().x+lane.left;
+        let right=left+lane.width;
+        (rect.left()>=left && rect.right()<=right && win.contains_rect(rect)).then_some(rect)
     }
 
     /// 并入岛体的图标与主内容共用停靠中线；展开后独立显示的胶囊自行定位。
@@ -4865,10 +4984,10 @@ impl App {
             if cy< -slot || cy>height+slot {continue;}
             kind.icon(&inner,x,cy,0.8);
             inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,59,48));
-            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),crate::tr!("{} · 点击确认，重新计时", "{} · Click to acknowledge and reset";kind.label()));
+            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),self.health_badge_hint(kind));
             if button.clicked(){
                 self.touch_consume_notice_click();
-                self.confirm_health_reminder(kind);
+                self.activate_health_badge(kind);
             }
         }
         if let Some(u)=dismiss{self.discard_unread(u);}
@@ -4929,9 +5048,9 @@ impl App {
             let start=if k==0{0.0}else{(if horizontal{x}else{y})-step/2.0};
             let end=if k+1==icons{length}else{(if horizontal{x}else{y})+step/2.0};
             let button=if horizontal{c.hit(start,0.0,end-start,BAR_H,kind.id().to_string())}else{c.hit(0.0,start,32.0,end-start,kind.id().to_string())};
-            if crate::quota_ui::bar_tooltip(button,crate::tr!("{} · 点击确认，重新计时", "{} · Click to acknowledge and reset";kind.label())).clicked(){
+            if crate::quota_ui::bar_tooltip(button,self.health_badge_hint(kind)).clicked(){
                 self.touch_consume_notice_click();
-                self.confirm_health_reminder(kind);
+                self.activate_health_badge(kind);
             }
         }
     }
@@ -5645,7 +5764,7 @@ impl App {
                         overlay.fill(ctrl_left - 4.0, center_y - 11.0, ctrl_w + 8.0, 22.0, 11.0, Color32::from_rgba_unmultiplied(20, 20, 22, 232));
                     }
                     let (act, zone) = crate::music_bar::draw_quick_controls(
-                        &overlay, ctrl_left, center_y, cfg.controls, self.media.playing, playing_t, glassy, glass_gpu,
+                        &overlay, ctrl_left, center_y, cfg.controls, self.media.playing, playing_t, glassy, glass_gpu, true,
                         |resp, pressed| self.glass_control_scale(resp, pressed),
                     );
                     action = act;
@@ -5721,7 +5840,8 @@ impl App {
         let hd = gx + battery_space*fit;
         let hc = hd + (date_w + 8.0)*fit;
         // 药丸起点布局
-        let has_music=self.media.is_music();
+        let has_music=self.media.is_music() && !(self.settings.taskbar && self.settings.taskbar_controls_only
+            && self.settings.taskbar_music_capsule && p>0.1);
         let layout=self.resident.current();
         let pb=(local_cx+layout.x[bar::BATTERY].unwrap_or(0.0),15.0);
         let pcx=layout.x[bar::CLOCK].map_or(hc,|x|{

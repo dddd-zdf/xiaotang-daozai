@@ -1264,3 +1264,143 @@ fn first_use_reviewed_lyrics_preview_applies_and_reverts_on_both_market_versions
         assert!(!h.app.plugins.lyrics_preview_pending());
     }
 }
+
+#[test]
+fn taskbar_detached_quick_action_does_not_expand_the_island() {
+    use crate::{display_layout::Bounds, model::Dock, sdk_spike::local::LocalPlugins};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|err|err.into_inner());
+    let mut h=H::new();
+    let id="test.taskbar-quick-action";
+    let profile=crate::model::config_dir();
+    let package=profile.join(id);
+    fs::create_dir_all(&package).unwrap();
+    let manifest=package.join("plugin.json");
+    fs::write(&manifest,json!({
+        "id":id,"name":"Quick action","author":"Test","version":"1.0.0","api":1,
+        "runtime":"js","entry":"main.js","cover":"cover.png","owner":"status",
+        "capabilities":["status.page","status.canvas","island.pinned","action"],"dataVersion":1,"permissions":{},"settings":[]
+    }).to_string()).unwrap();
+    fs::write(package.join("cover.png"),include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    fs::write(package.join("main.js"),r#"
+function result(label) {
+    return {status:{state:"idle",label,actions:[{id:"off",label:"Off"}]},
+        pinned:{canvas:{width:24,nodes:[{circle:[12,11,7],stroke:"$text",width:2}],primary:{action:"off",label:"Off"}}}};
+}
+function refresh() { return result("Ready"); }
+function action(input) { return result(input.action.id==="off"?"Clicked "+input.now:"Wrong action"); }
+"#).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id,true).unwrap();
+    let records=profile.join("local-plugins");
+    fs::write(records.join("island-pinned.json"),json!([id]).to_string()).unwrap();
+    h.app.plugins=LocalPlugins::open(records);
+    h.app.settings.dock=Dock::Bottom;
+    h.app.settings.taskbar=true;
+    h.app.settings.taskbar_pill=true;
+    h.app.settings.taskbar_quick_action=id.into();
+    h.app.settings.pet=false;
+    h.app.settings.notifications=true;
+    let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
+    for (anchor_right,pending,music) in [(false,false,false),(true,false,false),(false,true,true),(true,true,true)] {
+        h.app.settings.taskbar_music_capsule=music;
+        h.app.settings.taskbar_controls_only=music;
+        h.media=if music {crate::smtc::NowPlaying{source:"spotify.exe".into(),title:"Track".into(),artist:"Artist".into(),playing:false,
+            duration:120.0,playback_type:crate::smtc::MediaKind::Music,..Default::default()}}else{Default::default()};
+        h.app.health_pending=[pending,pending];
+        h.app.notice=None;h.app.alerts.clear();
+        let slot=if anchor_right {taskbar_test_slot(1200,1900,true)}else{taskbar_test_slot(15,715,false)};
+        h.app.set_taskbar_slot(Some(slot));
+        h.app.update_taskbar_lane(Some(bounds),1.0);
+        let deadline=Instant::now()+Duration::from_secs(5);
+        let (screen,rect)=loop {
+            let screen=island_drag_frame(&mut h,bounds,1.0,None,None);
+            let canvas=h.app.canvas(h.app.canvas_width());
+            let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(canvas.width,canvas.height));
+            let occupied=h.app.messenger_badge_rect(win,h.app.last_island).map_or(h.app.last_island,|r|h.app.last_island.union(r));
+            if let Some(rect)=h.app.taskbar_quick_rect(win,occupied) {break (screen,rect);}
+            assert!(Instant::now()<deadline,"detached button not laid out");
+            std::thread::yield_now();
+        };
+        let mut screen=screen;
+        for _ in 0..100 {screen=island_drag_frame(&mut h,bounds,1.0,None,None);}
+        let canvas=h.app.canvas(h.app.canvas_width());
+        let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(canvas.width,canvas.height));
+        let badge=h.app.messenger_badge_rect(win,h.app.last_island);
+        if pending {assert!(badge.is_some(),"health-reminder badge must remain visible");}
+        let occupied=badge.map_or(h.app.last_island,|r|h.app.last_island.union(r));
+        let rect=h.app.taskbar_quick_rect(win,occupied).unwrap_or(rect);
+        if music {
+            assert!(h.app.module_on(crate::app::MUSIC_PAGE));
+            assert!(!h.app.navigation_pages().any(|page|page==crate::app::MUSIC_PAGE || h.app.navigation_page_name(page)=="Quick action"));
+            let music_rect=h.app.taskbar_music_rect(win,occupied).expect("music capsule with reminders and power");
+            assert!(!music_rect.intersects(rect),"music and power must not overlap");
+            assert!(!music_rect.intersects(occupied),"music must stay outside reminders and main pill");
+            assert!(h.region.contains_rect(music_rect),"music capsule must remain interactive");
+        }
+        assert!(!occupied.intersects(rect),"quick action must not overlap pending health reminders");
+        assert!(!h.app.last_island.intersects(rect),"quick action must be outside the pill");
+        assert!(!h.hit.intersects(rect),"quick action must not be in the expansion hit area");
+        assert!(h.region.contains_rect(rect),"quick action must be in the native region");
+        let point=rect.center()-screen.min.to_vec2();
+        for _ in 0..60 {island_drag_frame(&mut h,bounds,1.0,Some(point),None);}
+        assert!(!h.app.open,"hovering the quick action must not expand Daozai");
+        assert!(!h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="Off")),"hovering must keep the glyph rather than replace it with a label");
+        let before=h.app.plugins.status_page(id).and_then(|(_,s,_)|s).map(|s|s.label.clone());
+        island_drag_frame(&mut h,bounds,1.0,Some(point),Some(true));
+        island_drag_frame(&mut h,bounds,1.0,Some(point),Some(false));
+        assert!(!h.app.open,"clicking the quick action must not expand Daozai");
+        let deadline=Instant::now()+Duration::from_secs(5);
+        while !h.app.plugins.status_page(id).and_then(|(_,status,_)|status).is_some_and(|s|s.label.starts_with("Clicked ")&&before.as_ref()!=Some(&s.label)) {
+            island_drag_frame(&mut h,bounds,1.0,Some(point),None);
+            assert!(Instant::now()<deadline,"quick action not delivered");
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
+fn taskbar_music_capsule_dispatches_controls_without_expansion() {
+    use crate::{app::Cmd, display_layout::Bounds, model::Dock, smtc::{MediaKind,NowPlaying,Transport}};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|err|err.into_inner());
+    let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
+    for (anchor_right,playing,click_open) in [(false,true,false),(true,false,false),(false,false,true),(true,true,true)] {
+        let mut h=H::new();
+        h.app.settings.dock=Dock::Bottom;
+        h.app.settings.taskbar=true;
+        h.app.settings.taskbar_pill=true;
+        h.app.settings.taskbar_music_capsule=true;
+        h.app.settings.island_lyrics=false;
+        h.app.settings.pet=false;
+        h.app.settings.expand_on_click=click_open;
+        h.app.set_page_visible(crate::app::MUSIC_PAGE,true);
+        h.media=NowPlaying{source:"spotify.exe".into(),title:"Track".into(),artist:"Artist".into(),
+            playing,duration:120.0,playback_type:MediaKind::Music,..Default::default()};
+        let slot=if anchor_right {taskbar_test_slot(1200,1900,true)}else{taskbar_test_slot(15,715,false)};
+        h.app.set_taskbar_slot(Some(slot));
+        h.app.update_taskbar_lane(Some(bounds),1.0);
+        let mut screen=Rect::NOTHING;
+        for _ in 0..120 {screen=island_drag_frame(&mut h,bounds,1.0,None,None);}
+        let canvas=h.app.canvas(h.app.canvas_width());
+        let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(canvas.width,canvas.height));
+        let occupied=h.app.messenger_badge_rect(win,h.app.last_island).map_or(h.app.last_island,|r|h.app.last_island.union(r));
+        let rect=h.app.taskbar_music_rect(win,occupied).expect("music capsule for active or paused media");
+        assert!(!occupied.intersects(rect));
+        assert!(!h.hit.intersects(rect),"transport capsule must not share expansion hit area");
+        assert!(h.region.contains_rect(rect));
+        for (id,action) in [("lyric-bar-prev",Transport::Prev),("lyric-bar-play",Transport::Toggle),("lyric-bar-next",Transport::Next)] {
+            let center=h.ctx.read_response(egui::Id::new(("card",true,id))).expect("transport control").rect.center();
+            assert!(rect.contains(center));
+            let point=center-screen.min.to_vec2();
+            for _ in 0..60 {island_drag_frame(&mut h,bounds,1.0,Some(point),None);}
+            assert!(!h.app.open,"hover must not expand main island");
+            h.cmds.clear();
+            island_drag_frame(&mut h,bounds,1.0,Some(point),Some(true));
+            island_drag_frame(&mut h,bounds,1.0,Some(point),Some(false));
+            assert_eq!(h.cmds.iter().filter(|cmd|matches!(cmd,Cmd::Media(_))).collect::<Vec<_>>(),vec![&Cmd::Media(action)]);
+            assert!(!h.app.open,"transport click must not expand main island");
+        }
+        h.app.settings.taskbar_music_capsule=false;
+        for _ in 0..60 {island_drag_frame(&mut h,bounds,1.0,None,None);}
+        assert!(h.app.taskbar_music_rect(win,h.app.last_island).is_none(),"setting disables capsule");
+    }
+}
