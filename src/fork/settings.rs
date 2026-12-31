@@ -6,6 +6,7 @@ use std::path::Path;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForkSettings {
     pub taskbar_quick_action: String,
+    pub taskbar_badge_actions: Vec<String>,
     pub taskbar_music_capsule: bool,
     pub taskbar_controls_only: bool,
     pub fullscreen_fallback: bool,
@@ -13,12 +14,23 @@ pub struct ForkSettings {
 
 impl ForkSettings {
     pub fn detached_controls(&self) -> bool {
-        cfg!(feature = "sdk-js") && (self.taskbar_music_capsule || !self.taskbar_quick_action.is_empty())
+        cfg!(feature = "sdk-js")
+            && (self.taskbar_music_capsule
+                || !self.taskbar_quick_action.is_empty()
+                || !self.taskbar_badge_actions.is_empty())
     }
 
     // Stock builds rewrite settings.txt and discard keys they do not know.
     pub(super) fn apply(&mut self, key: &str, value: String) -> bool {
         match key {
+            "taskbar_badge_actions" => {
+                self.taskbar_badge_actions = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
             "taskbar_quick_action" => self.taskbar_quick_action = value,
             "taskbar_music_capsule" => self.taskbar_music_capsule = value == "1",
             "taskbar_controls_only" => self.taskbar_controls_only = value == "1",
@@ -30,6 +42,7 @@ impl ForkSettings {
 
     fn pairs(&self) -> Vec<(String, String)> {
         vec![
+            ("taskbar_badge_actions".into(), self.taskbar_badge_actions.join(",")),
             ("taskbar_quick_action".into(), self.taskbar_quick_action.clone()),
             (
                 "taskbar_music_capsule".into(),
@@ -62,6 +75,7 @@ impl ForkSettings {
         let path = dir.join("fork-settings.txt");
         if path.exists()
             || !self.taskbar_quick_action.is_empty()
+            || !self.taskbar_badge_actions.is_empty()
             || self.taskbar_music_capsule
             || self.taskbar_controls_only
             || self.fullscreen_fallback
@@ -87,6 +101,9 @@ mod tests {
         settings.fork.fullscreen_fallback = true;
         settings.fork.taskbar_controls_only = true;
         assert!(!settings.fork.detached_controls());
+        settings.fork.taskbar_badge_actions.push("test.badge".into());
+        assert_eq!(settings.fork.detached_controls(), cfg!(feature = "sdk-js"));
+        settings.fork.taskbar_badge_actions.clear();
         settings.fork.taskbar_music_capsule = true;
         assert_eq!(settings.fork.detached_controls(), cfg!(feature = "sdk-js"));
         settings.fork.taskbar_music_capsule = false;
@@ -101,10 +118,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let shared = dir.join("settings.txt");
         let fork = dir.join("fork-settings.txt");
-        fs::write(&shared, "language=en\ntaskbar_quick_action=test.power\ntaskbar_music_capsule=1\ntaskbar_controls_only=1\nfullscreen_fallback=1\n").unwrap();
+        fs::write(&shared, "language=en\ntaskbar_quick_action=test.power\ntaskbar_badge_actions=test.one, test.two\ntaskbar_music_capsule=1\ntaskbar_controls_only=1\nfullscreen_fallback=1\n").unwrap();
         let previous = std::env::var_os("DAOZAI_DATA_DIR");
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let original = Settings::load();
+        assert_eq!(original.fork.taskbar_badge_actions, ["test.one", "test.two"]);
         assert_eq!(original.fork.taskbar_quick_action, "test.power");
         assert!(
             original.fork.taskbar_music_capsule
@@ -116,6 +134,7 @@ mod tests {
         let mut settings = Settings::load();
         assert_eq!(settings.fork, original.fork);
         assert_eq!(settings.language, Language::Chinese);
+        settings.fork.taskbar_badge_actions.clear();
         settings.fork.taskbar_quick_action.clear();
         settings.fork.taskbar_music_capsule = false;
         settings.fork.taskbar_controls_only = false;

@@ -4373,13 +4373,13 @@ impl App {
         if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         // 收起状态轻点的通用展开放在界面处理之后：常驻天气/系统性能等图标点击已在界面里展开对应页，不会被这里改走第一页。
         #[cfg(feature = "sdk-js")]
-        let (music_rect, quick_rect) = {
+        let (music_rect, quick_rect, badge_rect) = {
             let occupied = messenger_rect.map_or(panel, |r| panel.union(r));
             let controls = self.draw_taskbar_controls(ui, &painter, win, occupied, env, glass_skin, &mut cmds);
-            (controls.music, controls.quick)
+            (controls.music, controls.quick, controls.badges)
         };
         #[cfg(not(feature = "sdk-js"))]
-        let (music_rect, quick_rect): (Option<Rect>, Option<Rect>) = (None, None);
+        let (music_rect, quick_rect, badge_rect): (Option<Rect>, Option<Rect>, Option<Rect>) = (None, None, None);
         self.touch_finish_open_tap();
         if click_open && !self.open && !hotkey_closed && !on_notice {
             self.hover_lock=false;
@@ -4413,6 +4413,7 @@ impl App {
         if click_strip && !self.open {region=panel;}
         if let Some(rect)=music_rect {region=region.union(rect);}
         if let Some(rect)=quick_rect {region=region.union(rect);}
+        if let Some(rect)=badge_rect {region=region.union(rect);}
         if !self.open {self.nav_hold=None;}
         let nav_hold=self.nav_hold.map(|(_,at)|Rect::from_center_size(at,Vec2::splat((NAV_ARROW_HIT_RADIUS+4.0)*2.0)));
         if let Some(r)=nav_hold {region=region.union(r);}
@@ -4456,7 +4457,7 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
-            if let Some(rect)=music_rect {shapes.push(GlassShape::Round(rel(rect),rect.height()/2.0));}
+            for rect in music_rect.into_iter().chain(badge_rect) {shapes.push(GlassShape::Round(rel(rect),rect.height()/2.0));}
             if let Some(rect)=quick_rect {shapes.push(GlassShape::Round(rel(rect),6.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
@@ -4618,7 +4619,7 @@ impl App {
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
             watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
             click_through: minimal_strip && !click_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).chain(music_rect).chain(quick_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).chain(music_rect).chain(quick_rect).chain(badge_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
@@ -4776,9 +4777,9 @@ impl App {
             self.screen.map_or(self.horizontal_width, |screen| screen.width().min(self.horizontal_width)) - 32.0
         };
         let limit=self.taskbar_lane.map_or(limit,|lane|limit.min(lane.width));
-        let limit = limit - self.unread_stack_len(!self.side());
         #[cfg(feature = "sdk-js")]
-        let limit = limit - self.taskbar_controls.reserved();
+        let limit = self.taskbar_controls.resident_width(limit, self.taskbar_lane, self.horizontal_width);
+        let limit = limit - self.unread_stack_len(!self.side());
         limit.max(1.0)
     }
 
@@ -5901,7 +5902,9 @@ impl App {
                         if c.live && c.rect(x - width / 2.0, (BAR_H - height) / 2.0, width, height).intersect(c.painter.clip_rect()).is_positive() {
                             self.visible_plugin_pins.push(index);
                         }
-                        if self.settings.hover_switch_pages && !self.open && self.pinned_has_hover_page(&display.plugin) {
+                        // Keep the icon-only interaction when the taskbar is too narrow to detach.
+                        let badge = self.taskbar_badge(display);
+                        if !badge && self.settings.hover_switch_pages && !self.open && self.pinned_has_hover_page(&display.plugin) {
                             if let Some(rect)=display.page_hover_rect(&c,x,15.0,width,false) {
                                 self.hover_page_rects.push((self.dock(),false,rect,HoverTarget::Plugin(display.plugin.clone())));
                             }
@@ -5909,8 +5912,11 @@ impl App {
                         if let Some(rect) = display.entry_rect(&c, x, 15.0, width, false) {
                             self.pinned_entry_rects.push((self.dock(),rect));
                         }
-                        let (click, repaint_after, animating) =
-                            display.draw(&c, x, 15.0, width, false, theme);
+                        let (click, repaint_after, animating) = if badge {
+                            display.draw_detached(&c, x, 15.0, width, theme)
+                        } else {
+                            display.draw(&c, x, 15.0, width, false, theme)
+                        };
                         self.pinned_frame.include(repaint_after, animating);
                         if let Some(primary) = click {
                             clicked = Some((display.plugin.clone(),primary));

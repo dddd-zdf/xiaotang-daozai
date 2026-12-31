@@ -1265,14 +1265,8 @@ fn first_use_reviewed_lyrics_preview_applies_and_reverts_on_both_market_versions
     }
 }
 
-#[test]
-fn taskbar_detached_quick_action_does_not_expand_the_island() {
-    use crate::{display_layout::Bounds, model::Dock, sdk_spike::local::LocalPlugins};
-    let _guard=ENV_LOCK.lock().unwrap_or_else(|err|err.into_inner());
-    let mut h=H::new();
-    let id="test.taskbar-quick-action";
-    let profile=crate::model::config_dir();
-    let package=profile.join(id);
+fn install_taskbar_action(h: &mut H, id: &str) {
+    let package=crate::model::config_dir().join(id);
     fs::create_dir_all(&package).unwrap();
     let manifest=package.join("plugin.json");
     fs::write(&manifest,json!({
@@ -1291,6 +1285,78 @@ function action(input) { return result(input.action.id==="off"?"Clicked "+input.
 "#).unwrap();
     h.app.plugins.install(&manifest).unwrap();
     h.app.plugins.enable(id,true).unwrap();
+}
+
+#[test]
+fn taskbar_badges_share_a_pill_but_dispatch_separately() {
+    use crate::{display_layout::Bounds, model::Dock, sdk_spike::local::LocalPlugins};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    let ids = ["test.first", "test.power", "test.inline", "test.second"];
+    for id in ids { install_taskbar_action(&mut h, id); }
+    let records = crate::model::config_dir().join("local-plugins");
+    fs::write(records.join("island-pinned.json"), json!(ids).to_string()).unwrap();
+    h.app.plugins = LocalPlugins::open(records);
+    h.app.settings.dock = Dock::Bottom;
+    h.app.settings.taskbar = true;
+    h.app.settings.taskbar_pill = true;
+    h.app.settings.pet = false;
+    h.app.settings.hover_switch_pages = true;
+    h.app.settings.fork.taskbar_quick_action = ids[1].into();
+    h.app.settings.fork.taskbar_badge_actions = vec![ids[0].into(), ids[3].into()];
+    let bounds = Bounds { left: 0, top: 0, right: 1920, bottom: 1200 };
+    let win = |h: &H| Rect::from_min_size(Pos2::ZERO, Vec2::new(h.app.canvas_width(), h.app.canvas_height()));
+    let hit = |h: &H, id: &str| h.ctx.read_response(egui::Id::new(("card", true, ("plugin-pinned", id)))).unwrap().rect;
+    for (slot, id) in [(taskbar_test_slot(15,715,false), ids[0]), (taskbar_test_slot(1200,1900,true), ids[3])] {
+        h.app.set_taskbar_slot(Some(slot));
+        h.app.update_taskbar_lane(Some(bounds), 1.0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.app.pinned_displays.len() != ids.len() {
+            island_drag_frame(&mut h, bounds, 1.0, None, None);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        for _ in 0..90 { island_drag_frame(&mut h, bounds, 1.0, None, None); }
+        let screen = island_drag_frame(&mut h, bounds, 1.0, None, None);
+        let controls = h.app.taskbar_rects(win(&h), h.app.last_island);
+        let pill = controls.badges.unwrap();
+        assert!(h.region.contains_rect(pill) && !h.hit.intersects(pill));
+        assert!(!pill.intersects(controls.quick.unwrap()));
+        assert!(h.app.last_island.contains_rect(hit(&h, ids[2])));
+        assert_eq!(hit(&h, ids[0]).union(hit(&h, ids[3])), pill);
+        assert_eq!(hit(&h, ids[0]).right(), hit(&h, ids[3]).left());
+        let point = hit(&h, id).center() - screen.min.to_vec2();
+        for _ in 0..60 { island_drag_frame(&mut h, bounds, 1.0, Some(point), None); }
+        assert!(!h.app.open);
+        assert!(!h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Off")));
+        for pressed in [true, false] { island_drag_frame(&mut h, bounds, 1.0, Some(point), Some(pressed)); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !h.app.plugins.status_page(id).and_then(|(_,s,_)|s).is_some_and(|s|s.label.starts_with("Clicked ")) {
+            island_drag_frame(&mut h, bounds, 1.0, Some(point), None);
+            assert!(Instant::now() < deadline, "missing click on {id}");
+            std::thread::yield_now();
+        }
+        assert!(!h.app.open);
+    }
+    h.app.set_taskbar_slot(Some(taskbar_test_slot(15, 185, false)));
+    h.app.update_taskbar_lane(Some(bounds), 1.0);
+    for _ in 0..90 { island_drag_frame(&mut h, bounds, 1.0, None, None); }
+    let screen = island_drag_frame(&mut h, bounds, 1.0, None, None);
+    assert!(h.app.taskbar_rects(win(&h), h.app.last_island).badges.is_none());
+    let point = hit(&h, ids[0]).center() - screen.min.to_vec2();
+    for _ in 0..60 { island_drag_frame(&mut h, bounds, 1.0, Some(point), None); }
+    assert!(!h.app.open);
+    assert!(!h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Off")));
+}
+
+#[test]
+fn taskbar_detached_quick_action_does_not_expand_the_island() {
+    use crate::{display_layout::Bounds, model::Dock, sdk_spike::local::LocalPlugins};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|err|err.into_inner());
+    let mut h=H::new();
+    let id="test.taskbar-quick-action";
+    let profile=crate::model::config_dir();
+    install_taskbar_action(&mut h,id);
     let records=profile.join("local-plugins");
     fs::write(records.join("island-pinned.json"),json!([id]).to_string()).unwrap();
     h.app.plugins=LocalPlugins::open(records);
