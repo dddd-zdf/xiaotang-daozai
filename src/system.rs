@@ -101,7 +101,7 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
         let mut current=Observation{system:initial,input,
             #[cfg(feature="sdk-js")] plugin_input_state:Default::default()};
         let mut delivered=None;
-        let mut last_fullscreen = None;
+        let mut last_fullscreen = (None, None);
         #[cfg(feature="sdk-js")]
         let mut previous_input=None;
         let mut sampled=crate::poll_clock::PollClock::default();
@@ -117,7 +117,7 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
                 if changed || crate::input::switch_recent() || input_at.ready(std::time::Duration::from_secs(1)){
                     current.input=crate::input::State::read();input_at=crate::poll_clock::PollClock::now();
                 }
-                let activity = fullscreen(false);
+                let activity = sample_fullscreen(false, FullscreenQuery::Observe);
                 if activity != last_fullscreen {
                     last_fullscreen = activity;
                     ctx.request_repaint();
@@ -463,51 +463,81 @@ impl FullscreenWindow {
     }
 }
 
-// 后台负责在窗口原地切换全屏时唤醒界面，前台切换事件可立即刷新同一份采样。
-pub fn fullscreen(foreground_changed: bool) -> Option<crate::display_layout::Fullscreen> {
-    fullscreen_with_home(foreground_changed,None).0
+use crate::display_layout::{Bounds, Fullscreen};
+
+type FullscreenSample = (Option<Fullscreen>, Option<Fullscreen>);
+
+#[derive(Clone, Copy)]
+enum FullscreenQuery {
+    // The observer follows the UI's selection. Only the UI can disable tracking.
+    Observe,
+    Select(Option<Bounds>),
 }
 
-/// Keep a previously detected fullscreen home window while interacting with the other monitor.
-/// Reuse the existing detector; no new watcher or window enumeration is needed.
-pub fn fullscreen_with_home(foreground_changed:bool, home:Option<crate::display_layout::Bounds>)
-    -> (Option<crate::display_layout::Fullscreen>,Option<crate::display_layout::Fullscreen>) {
-    use crate::display_layout::{Bounds,Fullscreen};
-    use std::sync::Mutex;
-    type Sample=(Option<Fullscreen>,Option<Fullscreen>);
+#[derive(Default)]
+struct HomeTracker {
+    bounds: Option<Bounds>,
+    window: Option<(Foreground, Fullscreen)>,
+}
+
+impl HomeTracker {
+    fn select(&mut self, query: FullscreenQuery) -> bool {
+        if let FullscreenQuery::Select(bounds) = query {
+            if self.bounds != bounds {
+                self.bounds = bounds;
+                self.window = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn update(&mut self, active: Option<Fullscreen>, owner: Option<Foreground>,
+              retain: impl FnOnce(Foreground, Bounds) -> bool) -> Option<Fullscreen> {
+        let home = self.bounds?;
+        if let Some(full) = active.filter(|full| full.monitor == home) {
+            self.window = owner.map(|owner| (owner, full));
+            return Some(full);
+        }
+        self.window = self.window.filter(|(previous, _)| retain(*previous, home));
+        self.window.map(|(_, full)| full)
+    }
+}
+
+pub fn fullscreen(foreground_changed: bool) -> Option<Fullscreen> {
+    sample_fullscreen(foreground_changed, FullscreenQuery::Observe).0
+}
+
+pub fn fullscreen_with_home(foreground_changed: bool, home: Option<Bounds>) -> FullscreenSample {
+    sample_fullscreen(foreground_changed, FullscreenQuery::Select(home))
+}
+
+fn sample_fullscreen(foreground_changed: bool, query: FullscreenQuery) -> FullscreenSample {
+    use std::sync::{LazyLock, Mutex};
+    #[derive(Default)]
     struct Tracker {
         last: Option<FullscreenWindow>,
-        home_window: Option<(Foreground,Fullscreen)>,
-        sample: Option<(Instant,Option<Bounds>,Sample)>,
+        home: HomeTracker,
+        sample: Option<(Instant, FullscreenSample)>,
     }
-    static TRACKER: Mutex<Tracker> = Mutex::new(Tracker { last: None, home_window:None, sample: None });
-    let mut tracker=TRACKER.lock().unwrap_or_else(|e|e.into_inner());
-    if !foreground_changed {
-        if let Some((at,previous_home,sample))=tracker.sample {
-            if previous_home==home && at.elapsed()<Duration::from_millis(90){return sample;}
+    static TRACKER: LazyLock<Mutex<Tracker>> = LazyLock::new(Default::default);
+    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if !tracker.home.select(query) && !foreground_changed {
+        if let Some((at, sample)) = tracker.sample {
+            if at.elapsed() < Duration::from_millis(90) { return sample; }
         }
     }
-    let hwnd=unsafe{GetForegroundWindow()};
-    let active=unsafe{fullscreen_for_window(hwnd,&mut tracker.last)};
-    let home_activity=if let Some(home)=home {
-        if let Some(full)=active.filter(|full|full.monitor==home) {
-            tracker.home_window=tracker.last.as_ref().map(|window|(window.foreground,full));
-            Some(full)
-        }else{
-            tracker.home_window=tracker.home_window.filter(|(previous,full)|unsafe{
-                let owner=HWND(previous.hwnd as *mut _);
-                let still_covers=full.monitor==home && covering_monitor(owner)==Some(home)
-                    && foreground_info(owner).pid==previous.pid;
-                if !still_covers{return false;}
-                let own=!hwnd.0.is_null() && foreground_info(hwnd).pid==GetCurrentProcessId();
-                let on_home=monitor_bounds(hwnd)==Some(home);
-                keep_home_fullscreen(still_covers,on_home,own)
-            });
-            tracker.home_window.map(|(_,full)|full)
-        }
-    }else{tracker.home_window=None;None};
-    let sample=(active,home_activity);
-    tracker.sample=Some((Instant::now(),home,sample));
+    let hwnd = unsafe { GetForegroundWindow() };
+    let active = unsafe { fullscreen_for_window(hwnd, &mut tracker.last) };
+    let owner = tracker.last.as_ref().map(|window| window.foreground);
+    let home_activity = tracker.home.update(active, owner, |previous, home| unsafe {
+        let window = HWND(previous.hwnd as *mut _);
+        let still_covers = covering_monitor(window) == Some(home) && foreground_info(window).pid == previous.pid;
+        let own = !hwnd.0.is_null() && foreground_info(hwnd).pid == GetCurrentProcessId();
+        keep_home_fullscreen(still_covers, monitor_bounds(hwnd) == Some(home), own)
+    });
+    let sample = (active, home_activity);
+    tracker.sample = Some((Instant::now(), sample));
     sample
 }
 
@@ -556,6 +586,24 @@ mod fullscreen_follow_tests {
     use super::*;
 
     const MAX: Foreground = Foreground { hwnd: 100, pid: 7, root_owner: 100, app_window: true };
+
+    #[test]
+    fn fullscreen_background_poll_preserves_home_until_close_or_deselection() {
+        let monitor = Bounds { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let game = Fullscreen { monitor, game: true };
+        let mut tracker = HomeTracker::default();
+        assert!(tracker.select(FullscreenQuery::Select(Some(monitor))));
+        assert_eq!(tracker.update(Some(game), Some(MAX), |_, _| false), Some(game));
+        for query in [FullscreenQuery::Select(Some(monitor)), FullscreenQuery::Observe,
+                      FullscreenQuery::Select(Some(monitor))] {
+            assert!(!tracker.select(query));
+            assert_eq!(tracker.update(None, None, |owner, home| owner == MAX && home == monitor), Some(game));
+        }
+        assert_eq!(tracker.update(None, None, |_, _| false), None);
+        tracker.update(Some(game), Some(MAX), |_, _| false);
+        assert!(tracker.select(FullscreenQuery::Select(None)));
+        assert_eq!(tracker.update(None, None, |_, _| true), None);
+    }
 
     #[test]
     fn fullscreen_home_retention_only_while_it_still_covers_the_display() {
