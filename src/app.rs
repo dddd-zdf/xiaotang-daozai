@@ -940,16 +940,8 @@ impl PinnedFrame {
     }
 }
 
-#[path = "fork/fullscreen.rs"]
+#[path = "fullscreen_display.rs"]
 mod fullscreen;
-#[cfg(feature = "sdk-js")]
-#[path = "fork/taskbar_controls.rs"]
-mod taskbar_controls;
-
-#[cfg(not(feature = "sdk-js"))]
-impl App {
-    pub(crate) fn taskbar_replaces_page(&self, _page: usize) -> bool { false }
-}
 
 pub struct App {
     #[cfg(windows)]
@@ -964,8 +956,6 @@ pub struct App {
     plugin_keyboard: Option<crate::sdk_spike::local::plugin_keyboard::Session>,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
-    #[cfg(feature = "sdk-js")]
-    taskbar_controls: taskbar_controls::TaskbarControls,
     #[cfg(feature="sdk-js")]
     pub(crate) visible_plugin_pins: Vec<usize>,
     #[cfg(feature="sdk-js")]
@@ -1333,8 +1323,6 @@ impl App {
             plugin_keyboard: None,
             #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
-            #[cfg(feature = "sdk-js")]
-            taskbar_controls: taskbar_controls::TaskbarControls::default(),
             #[cfg(feature="sdk-js")]
             visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
@@ -2255,7 +2243,6 @@ impl App {
     }
 
     pub fn show_page(&mut self,page:usize) {
-        if self.taskbar_replaces_page(page) { return; }
         if !self.module_on(page) {
             self.open_page_settings(page);
             return;
@@ -2631,13 +2618,12 @@ impl App {
         { 0 }
     }
 
-    pub(crate) fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
+    fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
         #[cfg(feature="sdk-js")]
         let status_pages = self.status_pages.as_slice();
         #[cfg(not(feature="sdk-js"))]
         let status_pages = &[];
         Self::visible_navigation_pages(&self.settings, status_pages)
-            .filter(|&page| !self.taskbar_replaces_page(page))
     }
 
     fn visible_navigation_pages<'a>(
@@ -3076,7 +3062,7 @@ impl App {
     /// 岛体当前所在屏幕的 ID：跟随鼠标时是换屏后的屏幕，否则是设置里选的屏幕。
     /// 外壳先定位窗口再推进跟随状态，刚启动还没有岛体所在的屏幕时先按光标所在的屏幕放。
     pub fn island_display_id(&self)->&str {
-        if self.follows_cursor() {self.follow.active().or(self.cursor_display.as_deref()).unwrap_or("")} else {self.fullscreen_fallback_display.as_deref().unwrap_or(&self.settings.display_id)}
+        if self.follows_cursor() {self.follow.active().or(self.cursor_display.as_deref()).unwrap_or("")} else if self.fullscreen_fallback_enabled() {self.fullscreen_fallback_display.as_deref().unwrap_or(&self.settings.display_id)} else {&self.settings.display_id}
     }
 
     fn set_island_display(&mut self,id:String) {
@@ -3219,8 +3205,6 @@ impl App {
     pub fn update_taskbar_lane(&mut self,screen:Option<crate::display_layout::Bounds>,ppp:f32) {
         let lane=self.taskbar_slot.zip(screen).and_then(|(slot,screen)|crate::taskbar_lane::Lane::new(&slot,screen,ppp));
         if lane.is_some()!=self.taskbar_lane.is_some() {self.taskbar_lift.snap(if self.taskbar_raised() {1.0}else{0.0});}
-        #[cfg(feature = "sdk-js")]
-        if lane.is_none() { self.taskbar_controls = taskbar_controls::TaskbarControls::default(); }
         self.taskbar_lane=lane;
     }
 
@@ -3574,15 +3558,13 @@ impl App {
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
-            let badges = if self.taskbar_lane.is_some() { self.settings.fork.taskbar_badge_actions.as_slice() } else { &[] };
-            let (mut displays, repaint) = self.plugins.pinned_displays_with_badges(self.open || suppress, badges);
+            let (mut displays, repaint) = self.plugins.pinned_displays(self.open || suppress);
             self.pinned_frame = PinnedFrame { repaint_after: repaint, animating: false };
             for display in &mut displays { display.measure_width(ui); }
-            let inline = self.plan_taskbar_controls(&mut displays, &mut layout, env, suppress);
             let previous_pinned_width = self.pinned_horizontal_width;
             self.pinned_horizontal_width = WIN_W;
             if !self.side() {
-                let widths = displays[..inline].iter().map(|display| display.width(156.0));
+                let widths = displays.iter().map(|display| display.width(156.0));
                 let pinned_width = if self.open && !suppress && self.render_compat_running
                     && self.placement_offset() == 0.0 && self.position_drag.is_none()
                     && self.drag_glide.is_none() && self.w.settled(self.panel_width()) && self.h.settled(self.expanded_height()) {
@@ -3591,9 +3573,9 @@ impl App {
                 } else {
                     widths.clone().map(|width| width + 12.0).sum()
                 };
-                if pinned_width > 0.0 || self.taskbar_controls.reserved() > 0.0 {
+                if pinned_width > 0.0 {
                     self.pinned_horizontal_width =
-                        (layout.width + pinned_width + self.taskbar_controls.reserved() + 32.0 + self.unread_stack_len(true)).max(WIN_W);
+                        (layout.width + pinned_width + 32.0 + self.unread_stack_len(true)).max(WIN_W);
                     if self.open && self.pinned_horizontal_width > previous_pinned_width
                         && self.pinned_horizontal_width > self.horizontal_width {
                         ctx.request_repaint();
@@ -3717,14 +3699,7 @@ impl App {
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
         let over_bridge=self.taskbar_bridge(win,self.last_island).zip(env.cursor).is_some_and(|(r,c)|r.contains(c));
-        #[cfg(feature = "sdk-js")]
-        let over_quick = env.cursor.is_some_and(|cursor| {
-            let occupied = badge.map_or(self.last_island, |r| self.last_island.union(r));
-            self.taskbar_rects(win, occupied).contains(cursor)
-        });
-        #[cfg(not(feature = "sdk-js"))]
-        let over_quick = false;
-        let inside = !over_quick && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
+        let inside = !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 翻页和列表滚动会消耗滚轮增量，必须在处理它们之前记录手动输入。
         let hover_enabled=self.settings.hover_switch_pages && can_keep_hover;
@@ -3763,7 +3738,7 @@ impl App {
         self.page_scroll_area=self.page_scroll_area.filter(|area|self.open && !self.hover_lock
             && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c|area.contains(c))
             && !ctx.input(|i|i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)));
-        let page_hover=!over_quick && (inside || near_strip || self.page_scroll_area.is_some());
+        let page_hover=inside || near_strip || self.page_scroll_area.is_some();
         // 展开时，穿过面板到通知图标之间的空隙也算悬停；按钮仍只在图标本身响应点击。
         let on_notice=env.cursor.is_some_and(|c|badge.into_iter().chain(notice).any(|mut r|{
             if self.open {
@@ -4373,14 +4348,6 @@ impl App {
         if !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin+self.form_shift(),&mut cmds);}
         // 收起状态轻点的通用展开放在界面处理之后：常驻天气/系统性能等图标点击已在界面里展开对应页，不会被这里改走第一页。
-        #[cfg(feature = "sdk-js")]
-        let (music_rect, quick_rect, badge_rect) = {
-            let occupied = messenger_rect.map_or(panel, |r| panel.union(r));
-            let controls = self.draw_taskbar_controls(ui, &painter, win, occupied, env, glass_skin, &mut cmds);
-            (controls.music, controls.quick, controls.badges)
-        };
-        #[cfg(not(feature = "sdk-js"))]
-        let (music_rect, quick_rect, badge_rect): (Option<Rect>, Option<Rect>, Option<Rect>) = (None, None, None);
         self.touch_finish_open_tap();
         if click_open && !self.open && !hotkey_closed && !on_notice {
             self.hover_lock=false;
@@ -4412,9 +4379,6 @@ impl App {
         };
         region=orient(region);
         if click_strip && !self.open {region=panel;}
-        if let Some(rect)=music_rect {region=region.union(rect);}
-        if let Some(rect)=quick_rect {region=region.union(rect);}
-        if let Some(rect)=badge_rect {region=region.union(rect);}
         if !self.open {self.nav_hold=None;}
         let nav_hold=self.nav_hold.map(|(_,at)|Rect::from_center_size(at,Vec2::splat((NAV_ARROW_HIT_RADIUS+4.0)*2.0)));
         if let Some(r)=nav_hold {region=region.union(r);}
@@ -4458,8 +4422,6 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
-            for rect in music_rect.into_iter().chain(badge_rect) {shapes.push(GlassShape::Round(rel(rect),rect.height()/2.0));}
-            if let Some(rect)=quick_rect {shapes.push(GlassShape::Round(rel(rect),6.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         };
@@ -4509,9 +4471,7 @@ impl App {
             || !self.notice_width.settled(1.0);
         let pet_visible=self.pet_a>0.01 && !self.open && !minimal_pill;
         let ambient=!self.glassy() && self.effective_skin()==model::Skin::Fluid && self.fluid.animating() || self.pomo.running && (self.open && self.page==1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
-            // Detached buttons animate on input and play-state changes, not throughout playback.
-            || self.media.playing && (self.open && self.page == MUSIC_PAGE
-                || !self.open && music_rect.is_none() && !minimal_pill && self.notice.is_none() && self.media.is_music())
+            || self.media.playing && (self.open && self.page==0 || !self.open && !minimal_pill && self.notice.is_none() && self.media.is_music())
             || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some())
             || self.wireless_animating();
         #[cfg(feature="sdk-js")]
@@ -4620,7 +4580,7 @@ impl App {
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
             watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
             click_through: minimal_strip && !click_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).chain(music_rect).chain(quick_rect).chain(badge_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
@@ -4778,10 +4738,7 @@ impl App {
             self.screen.map_or(self.horizontal_width, |screen| screen.width().min(self.horizontal_width)) - 32.0
         };
         let limit=self.taskbar_lane.map_or(limit,|lane|limit.min(lane.width));
-        #[cfg(feature = "sdk-js")]
-        let limit = self.taskbar_controls.resident_width(limit, self.taskbar_lane, self.horizontal_width);
-        let limit = limit - self.unread_stack_len(!self.side());
-        limit.max(1.0)
+        (limit - self.unread_stack_len(!self.side())).max(1.0)
     }
 
     /// 并入岛体的图标与主内容共用停靠中线；展开后独立显示的胶囊自行定位。
@@ -5453,7 +5410,7 @@ impl App {
     fn start_position_drag(&mut self,start:Pos2,screen:Rect) {
         let offset=self.settings.island_offset;
         let original_monitor=crate::display_layout::selected(&self.displays,self.island_display_id()).map(|d|d.id.clone());
-        self.position_drag=Some(PositionDrag{original_display:self.island_display_id().to_owned(),original_preferred_display:self.fullscreen_fallback_display.as_ref().map(|_|self.settings.display_id.clone()),original_monitor,start:start-screen.min,offset:offset as f32,original:(self.dock(),offset),
+        self.position_drag=Some(PositionDrag{original_display:self.island_display_id().to_owned(),original_preferred_display:self.fullscreen_fallback_display.as_ref().filter(|_|self.fullscreen_fallback_enabled()).map(|_|self.settings.display_id.clone()),original_monitor,start:start-screen.min,offset:offset as f32,original:(self.dock(),offset),
             taskbar:(self.settings.taskbar,self.settings.taskbar_spot),from:self.grab_cursor,moved:!self.settings.in_taskbar()});
         let mut glide=anim::Spring::new(offset as f32,GLIDE_FOLLOW.0,GLIDE_FOLLOW.1);
         if let Some(g)=self.drag_glide {glide.pos=g.pos;glide.vel=g.vel;}
@@ -5584,19 +5541,6 @@ impl App {
         }
     }
 
-    #[cfg(feature = "sdk-js")]
-    fn music_bar_command(&mut self, action: crate::music_bar::MusicBarAction) -> Cmd {
-        use crate::music_bar::MusicBarAction;
-        let transport = match action {
-            MusicBarAction::Prev => Transport::Prev,
-            MusicBarAction::Next => Transport::Next,
-            MusicBarAction::Toggle => return Cmd::Media(Transport::Toggle),
-        };
-        self.music_restart_at = Some(self.t);
-        self.music_seek_ui = None;
-        Cmd::Media(transport)
-    }
-
     pub(crate) fn music_cover_button(&mut self,c:&Card,x:f32,y:f32,size:f32,compact:bool,cmds:&mut Vec<Cmd>){
         if !c.live || c.painter.opacity()<0.95 || self.media.browser_source()
             || !crate::music_launcher::can_open(&self.media.source){return;}
@@ -5709,7 +5653,7 @@ impl App {
                         overlay.fill(ctrl_left - 4.0, center_y - 11.0, ctrl_w + 8.0, 22.0, 11.0, Color32::from_rgba_unmultiplied(20, 20, 22, 232));
                     }
                     let (act, zone) = crate::music_bar::draw_quick_controls(
-                        &overlay, ctrl_left, center_y, cfg.controls, self.media.playing, playing_t, glassy, glass_gpu, true,
+                        &overlay, ctrl_left, center_y, cfg.controls, self.media.playing, playing_t, glassy, glass_gpu,
                         |resp, pressed| self.glass_control_scale(resp, pressed),
                     );
                     action = act;
@@ -5729,7 +5673,23 @@ impl App {
                         action = Some(MusicBarAction::Toggle);
                     }
                 }
-                if let Some(action) = action { cmds.push(self.music_bar_command(action)); }
+                if let Some(act) = action {
+                    match act {
+                        MusicBarAction::Prev => {
+                            self.music_restart_at = Some(self.t);
+                            self.music_seek_ui = None;
+                            cmds.push(Cmd::Media(Transport::Prev));
+                        }
+                        MusicBarAction::Toggle => {
+                            cmds.push(Cmd::Media(Transport::Toggle));
+                        }
+                        MusicBarAction::Next => {
+                            self.music_restart_at = Some(self.t);
+                            self.music_seek_ui = None;
+                            cmds.push(Cmd::Media(Transport::Next));
+                        }
+                    }
+                }
             } else {
                 paint::playback_bars(&c,left+content_width-21.0,center_y,self.t,self.media.playing,theme::WHITE);
             }
@@ -5769,7 +5729,7 @@ impl App {
         let hd = gx + battery_space*fit;
         let hc = hd + (date_w + 8.0)*fit;
         // 药丸起点布局
-        let has_music=self.media.is_music() && !(p>0.1 && self.taskbar_replaces_page(MUSIC_PAGE));
+        let has_music=self.media.is_music();
         let layout=self.resident.current();
         let pb=(local_cx+layout.x[bar::BATTERY].unwrap_or(0.0),15.0);
         let pcx=layout.x[bar::CLOCK].map_or(hc,|x|{
@@ -5903,9 +5863,7 @@ impl App {
                         if c.live && c.rect(x - width / 2.0, (BAR_H - height) / 2.0, width, height).intersect(c.painter.clip_rect()).is_positive() {
                             self.visible_plugin_pins.push(index);
                         }
-                        // Keep the icon-only interaction when the taskbar is too narrow to detach.
-                        let badge = self.taskbar_badge(display);
-                        if !badge && self.settings.hover_switch_pages && !self.open && self.pinned_has_hover_page(&display.plugin) {
+                        if self.settings.hover_switch_pages && !self.open && self.pinned_has_hover_page(&display.plugin) {
                             if let Some(rect)=display.page_hover_rect(&c,x,15.0,width,false) {
                                 self.hover_page_rects.push((self.dock(),false,rect,HoverTarget::Plugin(display.plugin.clone())));
                             }
@@ -5913,11 +5871,8 @@ impl App {
                         if let Some(rect) = display.entry_rect(&c, x, 15.0, width, false) {
                             self.pinned_entry_rects.push((self.dock(),rect));
                         }
-                        let (click, repaint_after, animating) = if badge {
-                            display.draw_detached(&c, x, 15.0, width, theme)
-                        } else {
-                            display.draw(&c, x, 15.0, width, false, theme)
-                        };
+                        let (click, repaint_after, animating) =
+                            display.draw(&c, x, 15.0, width, false, theme);
                         self.pinned_frame.include(repaint_after, animating);
                         if let Some(primary) = click {
                             clicked = Some((display.plugin.clone(),primary));

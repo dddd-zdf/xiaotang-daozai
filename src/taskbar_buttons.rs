@@ -1,4 +1,4 @@
-//! Optional button cache for the fork's detached controls. Owned by one
+//! Bounded button-position cache for taskbar docking. Owned by one
 //! taskbar worker and discarded when its target changes or polling pauses.
 use super::Bounds;
 use windows::Win32::{
@@ -107,4 +107,35 @@ fn stable_taskbar_bounds_button_walks_and_invalidates_on_changes() {
     assert!(!cache.refresh(shell(2), false, || Some(Vec::new())));
     assert!(cache.refresh(shell(2), false, read));
     assert_eq!(calls.get(), 18);
+}
+
+
+#[test]
+fn cache_revalidates_background_changes_and_tray_changes() {
+    let shell = |tray| ShellState {
+        window: 1,
+        bar: Bounds { left: 0, top: 950, right: 1920, bottom: 1000 },
+        tray,
+        foreground: 2,
+    };
+    let mut cache = ButtonCache::default();
+    let original = vec![(10, 100)];
+    let changed = vec![(10, 180)];
+    // A taskbar or foreground transition gets two samples before reuse.
+    assert!(cache.refresh(shell(None), false, || Some(original.clone())));
+    assert!(cache.refresh(shell(None), false, || Some(original.clone())));
+    for _ in 0..ButtonCache::MAX_SKIPS {
+        assert!(cache.refresh(shell(None), false, || panic!("stable cache should skip")));
+        assert_eq!(cache.buttons, original);
+    }
+    // A background-only icon change is observed by the bounded full rescan.
+    assert!(cache.refresh(shell(None), false, || Some(changed.clone())));
+    assert_eq!(cache.buttons, changed);
+    let tray = Some(Bounds { left: 1700, top: 950, right: 1920, bottom: 1000 });
+    assert!(cache.refresh(shell(tray), false, || Some(original.clone())));
+    assert_eq!(cache.buttons, original);
+    // Never reuse a stale cache after UI Automation fails.
+    assert!(!cache.refresh(shell(tray), true, || None));
+    assert!(cache.refresh(shell(tray), false, || Some(changed.clone())));
+    assert_eq!(cache.buttons, changed);
 }

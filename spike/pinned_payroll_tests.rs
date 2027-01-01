@@ -64,7 +64,6 @@ fn payroll_frame(
                         vertical,
                         theme,
                         now,
-                        true,
                     );
                     assert!(clicked.is_none());
                     repaint_after = next;

@@ -114,8 +114,7 @@ impl App {
             .page_order
             .iter()
             .copied()
-            .filter(|&page| page != crate::app::TIME_ISLAND_PAGE && page != TODO_PAGE && self.module_on(page)
-                && !self.taskbar_replaces_page(page))
+            .filter(|&page| page != crate::app::TIME_ISLAND_PAGE && page != TODO_PAGE && self.module_on(page))
     }
 
     pub(crate) fn page_time_island(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {

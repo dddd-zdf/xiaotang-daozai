@@ -406,12 +406,8 @@ impl From<bool> for AutostartState {
     }
 }
 
-#[path = "fork/settings.rs"]
-mod fork_settings;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    pub fork: fork_settings::ForkSettings,
     pub display_id: String,
     pub language: Language,
     pub auto_update: bool,
@@ -576,7 +572,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { fork: Default::default(), display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, taskbar_spot: TaskbarSpot::default(), taskbar: false, taskbar_pill: false, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_enabled: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey_minimal: false, expand_on_click: false, hover_switch_pages: false, wide_minimal_hover: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, #[cfg(windows)] mcp: Default::default(), avoid_browsers: true, avoid_apps: Vec::new(), music_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true,false], hidden_settings_pages: [false; 13], page_order: [12,0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_rings: 0, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, clock_timezone: String::new(), resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notification_duration_ds:45, message_light:true, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, browser_audio:false, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, office_merged: [false; 3], office_size: Default::default(), office_auto_protect: true, office_wrap: true, office_off_work: 1080, office_wrap_day: String::new(), office_hotkey: crate::office::DEFAULT_HOTKEY.into(), avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, todo_sort_by_due: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, taskbar_spot: TaskbarSpot::default(), taskbar: false, taskbar_pill: false, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_enabled: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey_minimal: false, expand_on_click: false, hover_switch_pages: false, wide_minimal_hover: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, #[cfg(windows)] mcp: Default::default(), avoid_browsers: true, avoid_apps: Vec::new(), music_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true,false], hidden_settings_pages: [false; 13], page_order: [12,0,1,2,3,4,5,6,7,8,11,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, time_island_shortcut: Some(crate::app::FOCUS_PAGE), hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_rings: 0, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, clock_timezone: String::new(), resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notification_duration_ds:45, message_light:true, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, browser_audio:false, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, office_merged: [false; 3], office_size: Default::default(), office_auto_protect: true, office_wrap: true, office_off_work: 1080, office_wrap_day: String::new(), office_hotkey: crate::office::DEFAULT_HOTKEY.into(), avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, todo_sort_by_due: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -643,9 +639,7 @@ impl Settings {
         let mut resident_custom_seen=false;
         let mut performance_temperature = None;
         let mut tasks_auto_sync = None;
-        let dir = config_dir();
-        let mut legacy_fork = false;
-        for (k, v) in read_kv(&dir.join("settings.txt")) {
+        for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
                 "language" => s.language = Language::parse(&v),
                 "auto_update" => s.auto_update = v == "1",
@@ -832,10 +826,9 @@ impl Settings {
                 "weather_saved" => s.weather_saved=serde_json::from_str::<Vec<crate::weather::Position>>(&v).unwrap_or_default().into_iter().filter(|p|p.valid()).collect(),
                 "render_compat" => s.render_compat = v == "1",
                 "render_compat_reason" => s.render_compat_reason = v.chars().filter(|c| !c.is_control()).take(200).collect(),
-                _ => legacy_fork |= s.fork.apply(&k, v),
+                _ => {}
             }
         }
-        s.fork.load_sidecar(&dir, legacy_fork);
         if legacy_page_order {
             // 插件位置按前面的内置页面数保存，天气后多一页时一并顺移。
             let inserted = s.page_order.iter().position(|&page|page==TIME_ISLAND_PAGE).unwrap();
@@ -866,8 +859,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let dir = config_dir();
-        let mut shared = vec![
+        let _ = write_kv(
+            &config_dir().join("settings.txt"),
+            &[
                 ("language".into(),self.language.key().into()),
                 ("auto_update".into(),(self.auto_update as u8).to_string()),
                 ("display_id".into(),self.display_id.clone()),
@@ -1002,9 +996,8 @@ impl Settings {
                 ("weather_saved".into(), serde_json::to_string(&self.weather_saved).unwrap()),
                 ("render_compat".into(), (self.render_compat as u8).to_string()),
                 ("render_compat_reason".into(), self.render_compat_reason.clone()),
-        ];
-        self.fork.save_sidecar(&dir, &mut shared);
-        let _ = write_kv(&dir.join("settings.txt"), &shared);
+            ],
+        );
     }
 }
 

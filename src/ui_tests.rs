@@ -16830,7 +16830,7 @@ function refresh({pinnedEntry}) {
 
 #[test]
 fn fullscreen_fallback_keeps_one_app_and_its_saved_display_preference() {
-    use crate::display_layout::{Bounds,Display,Fullscreen,selected};
+    use crate::display_layout::{Bounds,Display,Fullscreen,selected,PRIMARY_FULLSCREEN_FALLBACK};
     let _g=ENV_LOCK.lock().unwrap_or_else(|err|err.into_inner());
     let mut h=H::new();
     let primary=Bounds{left:0,top:0,right:3840,bottom:2160};
@@ -16842,13 +16842,13 @@ fn fullscreen_fallback_keeps_one_app_and_its_saved_display_preference() {
     assert_eq!(h.app.fullscreen_home_bounds(),None);
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"");
-    h.app.settings.fork.fullscreen_fallback=true;
+    h.app.settings.display_id=PRIMARY_FULLSCREEN_FALLBACK.into();
     h.app.settings.save();
-    assert!(crate::model::Settings::load().fork.fullscreen_fallback);
+    assert_eq!(crate::model::Settings::load().display_id,PRIMARY_FULLSCREEN_FALLBACK);
     assert_eq!(h.app.fullscreen_home_bounds(),Some(primary));
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"acer");
-    assert_eq!(h.app.settings.display_id,"");
+    assert_eq!(h.app.settings.display_id,PRIMARY_FULLSCREEN_FALLBACK);
     let bounds=selected(&h.app.displays,h.app.island_display_id()).map(|d|d.bounds);
     assert_eq!(h.app.update_fullscreen(Some(game),bounds),(false,false));
     // Clicking another monitor without closing the home fullscreen must not send it back.
@@ -16856,50 +16856,20 @@ fn fullscreen_fallback_keeps_one_app_and_its_saved_display_preference() {
     assert_eq!(h.app.island_display_id(),"acer");
     // Both displays occupied: return to the preferred one, which remains hidden.
     h.app.update_fullscreen_fallback(Some(game),Some(other));
-    assert_eq!(h.app.island_display_id(),"");
+    assert_eq!(h.app.island_display_id(),PRIMARY_FULLSCREEN_FALLBACK);
     assert_eq!(h.app.update_fullscreen(Some(game),Some(primary)),(true,true));
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"acer");
     h.app.displays.pop();
     h.app.update_fullscreen_fallback(Some(game),Some(game));
-    assert_eq!(h.app.island_display_id(),"");
+    assert_eq!(h.app.island_display_id(),PRIMARY_FULLSCREEN_FALLBACK);
     h.app.displays.push(display("acer",secondary,false));
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert_eq!(h.app.island_display_id(),"acer");
     h.app.update_fullscreen_fallback(None,None);
-    assert_eq!(h.app.island_display_id(),"");
-    assert_eq!(crate::model::Settings::load().display_id,"");
+    assert_eq!(h.app.island_display_id(),PRIMARY_FULLSCREEN_FALLBACK);
+    assert_eq!(crate::model::Settings::load().display_id,PRIMARY_FULLSCREEN_FALLBACK);
     h.app.settings.display_id=crate::follow_display::FOLLOW_CURSOR.into();
     h.app.update_fullscreen_fallback(Some(game),Some(game));
     assert!(h.app.fullscreen_home_bounds().is_none());
-}
-
-#[test]
-fn taskbar_music_navigation_tracks_available_controls() {
-    use crate::app::{MUSIC_PAGE, TIME_ISLAND_PAGE};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let mut h = H::new();
-    h.app.settings.dock = crate::model::Dock::Bottom;
-    h.app.settings.taskbar = true;
-    h.app.settings.fork.taskbar_controls_only = true;
-    h.app.settings.fork.taskbar_music_capsule = true;
-    h.app.settings.pet = false;
-    h.app.settings.island_lyrics = false;
-    h.app.set_page_visible(MUSIC_PAGE, true);
-    h.media = crate::smtc::NowPlaying { source: "spotify.exe".into(), title: "Track".into(),
-        artist: "Artist".into(), duration: 120.0, playback_type: crate::smtc::MediaKind::Music, ..Default::default() };
-    let bounds = crate::display_layout::Bounds { left: 0, top: 0, right: 1920, bottom: 1200 };
-    for width in [700, 90, 700, 0] {
-        h.app.set_taskbar_slot((width > 0).then(|| taskbar_test_slot(15, 15 + width, false)));
-        h.app.update_taskbar_lane(Some(bounds), 1.0);
-        for _ in 0..120 { island_drag_frame(&mut h, bounds, 1.0, None, None); }
-        let visible = width != 700 || !cfg!(feature = "sdk-js");
-        assert_eq!(h.app.navigation_pages().any(|p| p == MUSIC_PAGE), visible);
-        assert_eq!(h.app.shortcut_pages().any(|p| p == MUSIC_PAGE), visible);
-        h.app.go(TIME_ISLAND_PAGE, 1.0);
-        h.app.show_page(MUSIC_PAGE);
-        assert_eq!(h.app.page == MUSIC_PAGE, visible);
-        h.app.open = false;
-        h.app.forced_open_until = 0.0;
-    }
 }

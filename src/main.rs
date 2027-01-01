@@ -847,9 +847,6 @@ impl eframe::App for Shell {
                 let ctx=ctx.clone();
                 self.taskbar_watch=wanted.then(||daozai::taskbar_lane::Watch::start(move||ctx.request_repaint_of(egui::ViewportId::ROOT)));
             }
-            if let Some(watch) = &self.taskbar_watch {
-                watch.cache_buttons(in_taskbar && self.app.settings.fork.detached_controls());
-            }
             // 自动隐藏的任务栏没有固定空位，先按底部停靠处理。
             let slot=display.filter(|d|d.auto_bottom==0)
                 .and_then(|d|self.taskbar_watch.as_ref()?.slot(d,self.native.as_ref()?.handle(),self.app.settings.taskbar_spot,self.hidden));
@@ -947,8 +944,9 @@ impl eframe::App for Shell {
                 self.system_ready=true;
             }
             let island = daozai::display_layout::selected(&self.app.displays,self.app.island_display_id()).map(|d|d.bounds);
-            let activity=fullscreen_activity.filter(|full|Some(full.monitor)==island)
-                .or(home_activity.filter(|full|Some(full.monitor)==island));
+            let activity=if self.app.fullscreen_fallback_enabled() {
+                fullscreen_activity.filter(|full|Some(full.monitor)==island).or(home_activity.filter(|full|Some(full.monitor)==island))
+            } else {fullscreen_activity};
             (self.hidden, game_guard) = self.app.update_fullscreen(activity, island);
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {

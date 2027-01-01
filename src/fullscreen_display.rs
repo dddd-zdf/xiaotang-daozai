@@ -1,18 +1,22 @@
 //! Select a temporary display without mutating the preferred display.
 use super::App;
-use crate::display_layout::{selected, Bounds, Display, Fullscreen};
+use crate::display_layout::{selected, Bounds, Display, Fullscreen, PRIMARY_FULLSCREEN_FALLBACK};
 
 impl App {
+    pub fn fullscreen_fallback_enabled(&self) -> bool {
+        self.settings.display_id == PRIMARY_FULLSCREEN_FALLBACK
+    }
+
     /// Temporarily use a free display without changing the saved display preference.
     pub fn fullscreen_home_bounds(&self) -> Option<Bounds> {
-        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {
+        if !self.fullscreen_fallback_enabled() {
             return None;
         }
-        selected(&self.displays, &self.settings.display_id).map(|display| display.bounds)
+        selected(&self.displays, "").map(|display| display.bounds)
     }
 
     pub fn update_fullscreen_fallback(&mut self, home: Option<Fullscreen>, active: Option<Fullscreen>) {
-        if !self.settings.fork.fullscreen_fallback || self.follows_cursor() {
+        if !self.fullscreen_fallback_enabled() {
             self.fullscreen_fallback_display = None;
             return;
         }
@@ -31,7 +35,7 @@ impl App {
             self.fullscreen_fallback_display = None;
             return;
         }
-        let next = selected(&self.displays, &self.settings.display_id)
+        let next = selected(&self.displays, "")
             .and_then(|preferred| fullscreen_fallback_display(&self.displays, preferred, home, active, &self.settings))
             .map(|d| d.id.as_str());
         if next != self.fullscreen_fallback_display.as_deref() {

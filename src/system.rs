@@ -467,7 +467,7 @@ use crate::display_layout::{Bounds, Fullscreen};
 
 type FullscreenSample = (Option<Fullscreen>, Option<Fullscreen>);
 
-#[path = "fork/fullscreen_observer.rs"]
+#[path = "fullscreen_observer.rs"]
 mod fullscreen_observer;
 use fullscreen_observer::{FullscreenQuery, HomeTracker};
 

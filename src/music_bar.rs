@@ -281,7 +281,6 @@ pub fn draw_quick_controls(
     playing_t: f32,
     glassy: bool,
     glass_gpu: bool,
-    show_tooltips: bool,
     glass_scale: impl Fn(&egui::Response, f32) -> f32,
 ) -> (Option<MusicBarAction>, Rect) {
     let mut action = None;
@@ -299,9 +298,8 @@ pub fn draw_quick_controls(
                     tip: &str,
                     #[cfg(all(windows, feature = "sdk-material"))] role: ControlRole|
      -> (egui::Response, Card<'_>) {
-        let response = c.hit(x - 9.0, cy - 11.0, 18.0, 22.0, id);
-        let response = if show_tooltips { crate::quota_ui::bar_tooltip(response, tip.into()) } else { response };
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let response = crate::quota_ui::bar_tooltip(c.hit(x - 9.0, cy - 11.0, 18.0, 22.0, id), tip.into())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, pressed) = c.hover_t(&response);
         #[cfg(all(windows, feature = "sdk-material"))]
         if !glassy || glass_gpu {
@@ -488,7 +486,7 @@ mod tests {
                     draw_spectrum(&card, 200.0, 15.0, 1.25, true, cfg, None);
                     draw_spectrum(&card, 200.0, 15.0, 1.25, false, cfg, None);
                 }
-                let (act, zone) = draw_quick_controls(&card, 100.0, 15.0, QuickControls::PrevPlayNext, true, 1.0, false, false, true, |_, _| 1.0);
+                let (act, zone) = draw_quick_controls(&card, 100.0, 15.0, QuickControls::PrevPlayNext, true, 1.0, false, false, |_, _| 1.0);
                 assert!(act.is_none());
                 assert!(zone.width() > 50.0);
             });
